@@ -1,5 +1,4 @@
 using Microsoft.Win32.SafeHandles;
-using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.WindowsRuntime;
@@ -13,7 +12,7 @@ namespace WinRTOutput;
 
 internal sealed unsafe class StringPointer : SafeHandleZeroOrMinusOneIsInvalid
 {
-	public static nint DangerousAllocateStringPointer(in string str)
+	internal static nint DangerousAllocateStringPointer(in string str)
 	{
 		var result = (nint)NativeMemory.AlignedAlloc((nuint)(sizeof(char) * (str.Length + 1)), sizeof(char));
 		fixed (char* source = str)
@@ -23,8 +22,8 @@ internal sealed unsafe class StringPointer : SafeHandleZeroOrMinusOneIsInvalid
 		((char*)result)[str.Length] = '\0';
 		return result;
 	}
-	public static void DangerousFreeStringPointer(ref nint ptr) => NativeMemory.AlignedFree((void*)ptr);
-	public StringPointer(in string str) : base(true) => handle = DangerousAllocateStringPointer(in str);
+	internal static void DangerousFreeStringPointer(ref nint ptr) => NativeMemory.AlignedFree((void*)ptr);
+	internal StringPointer(in string str) : base(true) => handle = DangerousAllocateStringPointer(in str);
 	protected override bool ReleaseHandle()
 	{
 		DangerousFreeStringPointer(ref handle);
@@ -32,82 +31,155 @@ internal sealed unsafe class StringPointer : SafeHandleZeroOrMinusOneIsInvalid
 	}
 }
 
-internal unsafe class Logging(nint logger)
+internal sealed unsafe class Logging(nint logger)
 {
 	[StructLayout(LayoutKind.Sequential, CharSet = CharSet.Auto)]
-	public readonly struct Logger
+	private readonly ref struct Logger
 	{
-		public readonly delegate* unmanaged[Stdcall]<Logger*, nint, void> Log;
-		public readonly delegate* unmanaged[Stdcall]<Logger*, nint, void> LogInfo;
-		public readonly delegate* unmanaged[Stdcall]<Logger*, nint, void> Warn;
-		public readonly delegate* unmanaged[Stdcall]<Logger*, nint, void> Err;
-		public readonly delegate* unmanaged[Stdcall]<Logger*, nint, void> VerboseLog;
+		internal readonly delegate* unmanaged[Stdcall]<Logger*, nint, void> Log;
+		internal readonly delegate* unmanaged[Stdcall]<Logger*, nint, void> LogInfo;
+		internal readonly delegate* unmanaged[Stdcall]<Logger*, nint, void> Warn;
+		internal readonly delegate* unmanaged[Stdcall]<Logger*, nint, void> Err;
+		internal readonly delegate* unmanaged[Stdcall]<Logger*, nint, void> VerboseLog;
 	}
-	public void Log(string message)
+	internal void Log(string message)
 	{
 		using var messagePtr = new StringPointer(message);
 		((Logger*)logger)->Log((Logger*)logger, messagePtr.DangerousGetHandle());
 	}
-	public void LogInfo(string message)
+	internal void LogInfo(string message)
 	{
 		using var messagePtr = new StringPointer(message);
 		((Logger*)logger)->LogInfo((Logger*)logger, messagePtr.DangerousGetHandle());
 	}
-	public void Warn(string message)
+	internal void Warn(string message)
 	{
 		using var messagePtr = new StringPointer(message);
 		((Logger*)logger)->Warn((Logger*)logger, messagePtr.DangerousGetHandle());
 	}
-	public void Err(string message)
+	internal void Err(string message)
 	{
 		using var messagePtr = new StringPointer(message);
 		((Logger*)logger)->Err((Logger*)logger, messagePtr.DangerousGetHandle());
 	}
-	public void VerboseLog(string message)
+	internal void VerboseLog(string message)
 	{
 		using var messagePtr = new StringPointer(message);
 		((Logger*)logger)->VerboseLog((Logger*)logger, messagePtr.DangerousGetHandle());
 	}
 }
 
-class Output
+internal sealed class MediaStreamSourceCallbacks(Output.OutputInfo outputInfo, Logging? logger)
+{
+	private int CurrentVideoFrameIndex { get; set; }
+	private int CurrentAudioSampleIndex { get; set; }
+	internal void Starting(MediaStreamSource _, MediaStreamSourceStartingEventArgs args)
+	{
+		logger?.LogInfo("MSS starting...");
+		args.Request.SetActualStartPosition(TimeSpan.Zero);
+	}
+	internal unsafe void SampleRequested(MediaStreamSource _, MediaStreamSourceSampleRequestedEventArgs args)
+	{
+		var request = args.Request;
+
+		switch (request.StreamDescriptor)
+		{
+			case VideoStreamDescriptor:
+				logger?.LogInfo("Video sample requested.");
+				if (CurrentVideoFrameIndex >= outputInfo.frameCount)
+				{
+					request.Sample = null;
+					return;
+				}
+				outputInfo.SetEstimatedTimeOfCompletion(CurrentVideoFrameIndex, outputInfo.frameCount);
+				var videoFramePixels = outputInfo.GetVideoFramePixels(outputInfo.frameCount, (uint)CurrentVideoFrameIndex);
+				var videoFrameBuffer = new Windows.Storage.Streams.Buffer((uint)(outputInfo.width * outputInfo.height * 2));
+				new ReadOnlySpan<byte>(videoFramePixels, (int)videoFrameBuffer.Length)
+				.ToArray()
+				.AsSpan()
+				.CopyTo(videoFrameBuffer);
+				request.Sample = MediaStreamSample.CreateFromBuffer
+				(
+					videoFrameBuffer,
+					TimeSpan.FromSeconds((double)outputInfo.scale / outputInfo.rate * CurrentVideoFrameIndex)
+				);
+				++CurrentVideoFrameIndex;
+				return;
+
+
+			case AudioStreamDescriptor:
+				logger?.LogInfo("Audio sample requested.");
+				var audioSampleData = outputInfo.GetAudioSample
+				(
+					outputInfo.audioSamplingCount,
+					outputInfo.audioChannelCount,
+					out var actualSampleCount,
+					(uint)CurrentAudioSampleIndex
+				);
+				if (actualSampleCount == 0)
+				{
+					request.Sample = null;
+					return;
+				}
+
+				var audioSampleBuffer = new Windows.Storage.Streams.Buffer((uint)(actualSampleCount * outputInfo.audioChannelCount * 2));
+
+				new ReadOnlySpan<byte>(audioSampleData, (int)audioSampleBuffer.Length)
+				.ToArray()
+				.AsSpan()
+				.CopyTo(audioSampleBuffer);
+				request.Sample = MediaStreamSample.CreateFromBuffer
+				(
+					audioSampleBuffer,
+					TimeSpan.FromSeconds((double)outputInfo.audioSamplingCount / outputInfo.audioRate)
+				);
+				CurrentAudioSampleIndex += outputInfo.audioRate;
+				return;
+
+			default:
+				return;
+		}
+	}
+}
+
+sealed class Output
 {
 	[StructLayout(LayoutKind.Sequential, CharSet = CharSet.Auto)]
-	public readonly struct OutputInfo
+	internal readonly struct OutputInfo
 	{
-		public readonly int flags;
-		public readonly int width, height;
-		public readonly int rate, scale;
-		public readonly int frameCount;
-		public readonly int audioRate;
-		public readonly int audioChannelCount;
-		public readonly int audioSamplingCount;
-		public readonly nint destination;
-		public readonly delegate* unmanaged[Stdcall]<int, uint, void*> GetVideoFramePixels;
-		public readonly delegate* unmanaged[Stdcall]<int, int, out int, uint, void*> GetAudioSample;
-		public readonly delegate* unmanaged[Stdcall]<bool> IsAborted;
-		public readonly delegate* unmanaged[Stdcall]<int, int, void> SetEstimatedTimeOfCompletion;
-		public readonly delegate* unmanaged[Stdcall]<int, int, void> SetBufferCacheSize;
+		internal readonly int flags;
+		internal readonly int width, height;
+		internal readonly int rate, scale;
+		internal readonly int frameCount;
+		internal readonly int audioRate;
+		internal readonly int audioChannelCount;
+		internal readonly int audioSamplingCount;
+		internal readonly nint destination;
+		internal readonly delegate* unmanaged[Stdcall]<int, uint, void*> GetVideoFramePixels;
+		internal readonly delegate* unmanaged[Stdcall]<int, int, out int, uint, void*> GetAudioSample;
+		internal readonly delegate* unmanaged[Stdcall]<bool> IsAborted;
+		internal readonly delegate* unmanaged[Stdcall]<int, int, void> SetEstimatedTimeOfCompletion;
+		internal readonly delegate* unmanaged[Stdcall]<int, int, void> SetBufferCacheSize;
 	}
 
 	[StructLayout(LayoutKind.Sequential, CharSet = CharSet.Auto)]
-	public struct OutputPluginTable
+	private struct OutputPluginTable
 	{
-		public int flags;
-		public nint pluginName;
-		public nint fileFilters;
-		public nint pluginDescription;
-		public delegate* unmanaged[Stdcall]<nint, bool> Output;
-		public delegate* unmanaged[Stdcall]<nint, nint, bool> OpenOutputConfiguration;
-		public delegate* unmanaged[Stdcall]<nint, bool> LoadProjectConfiguration;
-		public delegate* unmanaged[Stdcall]<nint, bool> SaveProjectConfiguration;
+		internal int flags;
+		internal nint pluginName;
+		internal nint fileFilters;
+		internal nint pluginDescription;
+		internal delegate* unmanaged[Stdcall]<nint, bool> Output;
+		internal delegate* unmanaged[Stdcall]<nint, nint, bool> OpenOutputConfiguration;
+		internal delegate* unmanaged[Stdcall]<nint, bool> LoadProjectConfiguration;
+		internal delegate* unmanaged[Stdcall]<nint, bool> SaveProjectConfiguration;
 	}
 
-	private protected static Logging? Logger { get; set; }
-	private protected static OutputPluginTable pluginTable;
+	private static Logging? Logger { get; set; }
+	private static OutputPluginTable pluginTable;
 
 	[UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
-	private protected static unsafe bool OutputFile(nint ptr)
+	private static bool OutputFile(nint ptr)
 	{
 		var outputInfo = Unsafe.BitCast<nint, OutputInfo>(ptr);
 
@@ -123,75 +195,10 @@ class Output
 
 		Logger?.LogInfo("Preparing media stream...");
 		var mediaStreamSource = new MediaStreamSource(inputVideoStreamDescriptor, inputAudioStreamDescriptor);
-		mediaStreamSource.Starting += (sender, args) =>
-		{
-			Logger?.LogInfo("MSS starting...");
-			args.Request.SetActualStartPosition(TimeSpan.Zero);
-		};
-		var currentVideoFrameIndex = 0;
-		var currentAudioSampleIndex = 0;
-		mediaStreamSource.SampleRequested += (sender, args) =>
-		{
-			var request = args.Request;
 
-			switch (request.StreamDescriptor)
-			{
-				case VideoStreamDescriptor:
-					Logger?.LogInfo("Video sample requested.");
-					if (currentVideoFrameIndex >= outputInfo.frameCount)
-					{
-						request.Sample = null;
-						return;
-					}
-					outputInfo.SetEstimatedTimeOfCompletion(currentVideoFrameIndex, outputInfo.frameCount);
-					var videoFramePixels = outputInfo.GetVideoFramePixels(outputInfo.frameCount, (uint)currentVideoFrameIndex);
-					var videoFrameBuffer = new Windows.Storage.Streams.Buffer((uint)(outputInfo.width * outputInfo.height * 2));
-					new ReadOnlySpan<byte>(videoFramePixels, (int)videoFrameBuffer.Length)
-					.ToArray()
-					.AsSpan()
-					.CopyTo(videoFrameBuffer);
-					request.Sample = MediaStreamSample.CreateFromBuffer
-					(
-						videoFrameBuffer,
-						TimeSpan.FromSeconds((double)outputInfo.scale / outputInfo.rate * currentVideoFrameIndex)
-					);
-					++currentVideoFrameIndex;
-					return;
-
-
-				case AudioStreamDescriptor:
-					Logger?.LogInfo("Audio sample requested.");
-					var audioSampleData = outputInfo.GetAudioSample
-					(
-						outputInfo.audioSamplingCount,
-						outputInfo.audioChannelCount,
-						out var actualSampleCount,
-						(uint)currentAudioSampleIndex
-					);
-					if (actualSampleCount == 0)
-					{
-						request.Sample = null;
-						return;
-					}
-
-					var audioSampleBuffer = new Windows.Storage.Streams.Buffer((uint)(actualSampleCount * outputInfo.audioChannelCount * 2));
-
-					new ReadOnlySpan<byte>(audioSampleData, (int)audioSampleBuffer.Length)
-					.ToArray()
-					.AsSpan()
-					.CopyTo(audioSampleBuffer);
-					request.Sample = MediaStreamSample.CreateFromBuffer
-					(
-						audioSampleBuffer,
-						TimeSpan.FromSeconds((double)outputInfo.audioSamplingCount / outputInfo.audioRate)
-					);
-					currentAudioSampleIndex += outputInfo.audioRate;
-					return;
-
-				default:
-					return;
-			}
-		};
+		var callbacks = new MediaStreamSourceCallbacks(outputInfo, Logger);
+		mediaStreamSource.Starting += callbacks.Starting;
+		mediaStreamSource.SampleRequested += callbacks.SampleRequested;
 
 		Logger?.LogInfo("Output format is MP4.");
 		var mediaEncodingProfile = MediaEncodingProfile.CreateMp4(VideoEncodingQuality.HD1080p);
@@ -245,7 +252,7 @@ class Output
 		return true;
 	}
 	[UnmanagedCallersOnly(EntryPoint = "InitializePlugin", CallConvs = [typeof(CallConvStdcall)])]
-	public static unsafe bool InitializePlugin(uint _)
+	private static unsafe bool InitializePlugin(uint _)
 	{
 		pluginTable = Unsafe.BitCast<nint, OutputPluginTable>((nint)NativeMemory.Alloc((nuint)sizeof(OutputPluginTable)));
 		pluginTable.flags = (1 << 0) | (1 << 1);
@@ -256,7 +263,7 @@ class Output
 		return true;
 	}
 	[UnmanagedCallersOnly(EntryPoint = "UninitializePlugin", CallConvs = [typeof(CallConvStdcall)])]
-	public static unsafe void UninitializePlugin()
+	private static unsafe void UninitializePlugin()
 	{
 		StringPointer.DangerousFreeStringPointer(ref pluginTable.pluginName);
 		StringPointer.DangerousFreeStringPointer(ref pluginTable.fileFilters);
@@ -264,8 +271,8 @@ class Output
 		NativeMemory.Free((void*)Unsafe.BitCast<OutputPluginTable, nint>(pluginTable));
 	}
 	[UnmanagedCallersOnly(EntryPoint = "InitializeLogger", CallConvs = [typeof(CallConvStdcall)])]
-	public static void InitializeLogger(nint ptr) => Logger = new Logging(ptr);
+	private static void InitializeLogger(nint ptr) => Logger = new Logging(ptr);
 
 	[UnmanagedCallersOnly(EntryPoint = "GetOutputPluginTable", CallConvs = [typeof(CallConvStdcall)])]
-	public static nint GetOutputPluginTable() => Unsafe.BitCast<OutputPluginTable, nint>(pluginTable);
+	private static nint GetOutputPluginTable() => Unsafe.BitCast<OutputPluginTable, nint>(pluginTable);
 }
