@@ -14,7 +14,7 @@ internal sealed unsafe class StringPointer : SafeHandleZeroOrMinusOneIsInvalid
 {
 	internal static nint DangerousAllocateStringPointer(in string str)
 	{
-		var result = (nint)NativeMemory.AlignedAlloc((nuint)(sizeof(char) * (str.Length + 1)), sizeof(char));
+		var result = (nint)NativeMemory.AlignedAlloc((nuint)(sizeof(char) * (str.Length + 1)), 32);
 		fixed (char* source = str)
 		{
 			NativeMemory.Copy(source, (char*)result, (nuint)str.Length * sizeof(char));
@@ -22,16 +22,16 @@ internal sealed unsafe class StringPointer : SafeHandleZeroOrMinusOneIsInvalid
 		((char*)result)[str.Length] = '\0';
 		return result;
 	}
-	internal static void DangerousFreeStringPointer(ref nint ptr) => NativeMemory.AlignedFree((void*)ptr);
+	internal static void DangerousFreeStringPointer(in nint ptr) => NativeMemory.AlignedFree((void*)ptr);
 	internal StringPointer(in string str) : base(true) => handle = DangerousAllocateStringPointer(in str);
 	protected override bool ReleaseHandle()
 	{
-		DangerousFreeStringPointer(ref handle);
+		DangerousFreeStringPointer(handle);
 		return true;
 	}
 }
 
-internal sealed unsafe class Logging(nint logger)
+internal sealed unsafe class Logging(nint ptr)
 {
 	[StructLayout(LayoutKind.Sequential, CharSet = CharSet.Auto)]
 	private readonly ref struct Logger
@@ -42,30 +42,32 @@ internal sealed unsafe class Logging(nint logger)
 		internal readonly delegate* unmanaged[Stdcall]<Logger*, nint, void> Err;
 		internal readonly delegate* unmanaged[Stdcall]<Logger*, nint, void> VerboseLog;
 	}
+	private Logger* LoggerPtr { get; } = (Logger*)ptr;
+
 	internal void Log(string message)
 	{
 		using var messagePtr = new StringPointer(message);
-		((Logger*)logger)->Log((Logger*)logger, messagePtr.DangerousGetHandle());
+		LoggerPtr->Log(LoggerPtr, messagePtr.DangerousGetHandle());
 	}
 	internal void LogInfo(string message)
 	{
 		using var messagePtr = new StringPointer(message);
-		((Logger*)logger)->LogInfo((Logger*)logger, messagePtr.DangerousGetHandle());
+		LoggerPtr->LogInfo(LoggerPtr, messagePtr.DangerousGetHandle());
 	}
 	internal void Warn(string message)
 	{
 		using var messagePtr = new StringPointer(message);
-		((Logger*)logger)->Warn((Logger*)logger, messagePtr.DangerousGetHandle());
+		LoggerPtr->Warn(LoggerPtr, messagePtr.DangerousGetHandle());
 	}
 	internal void Err(string message)
 	{
 		using var messagePtr = new StringPointer(message);
-		((Logger*)logger)->Err((Logger*)logger, messagePtr.DangerousGetHandle());
+		LoggerPtr->Err(LoggerPtr, messagePtr.DangerousGetHandle());
 	}
 	internal void VerboseLog(string message)
 	{
 		using var messagePtr = new StringPointer(message);
-		((Logger*)logger)->VerboseLog((Logger*)logger, messagePtr.DangerousGetHandle());
+		LoggerPtr->VerboseLog(LoggerPtr, messagePtr.DangerousGetHandle());
 	}
 }
 
@@ -142,10 +144,10 @@ internal sealed class MediaStreamSourceCallbacks(Output.OutputInfo outputInfo, L
 	}
 }
 
-sealed class Output
+internal sealed class Output
 {
 	[StructLayout(LayoutKind.Sequential, CharSet = CharSet.Auto)]
-	internal readonly struct OutputInfo
+	internal readonly unsafe struct OutputInfo
 	{
 		internal readonly int flags;
 		internal readonly int width, height;
@@ -163,7 +165,7 @@ sealed class Output
 	}
 
 	[StructLayout(LayoutKind.Sequential, CharSet = CharSet.Auto)]
-	private struct OutputPluginTable
+	private unsafe struct OutputPluginTable
 	{
 		internal int flags;
 		internal nint pluginName;
@@ -176,12 +178,13 @@ sealed class Output
 	}
 
 	private static Logging? Logger { get; set; }
-	private static OutputPluginTable pluginTable;
+	private static unsafe OutputPluginTable* PluginTable { get; set; }
 
 	[UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
 	private static bool OutputFile(nint ptr)
 	{
-		var outputInfo = Unsafe.BitCast<nint, OutputInfo>(ptr);
+		Logger?.LogInfo("Beginning...");
+		var outputInfo = Marshal.PtrToStructure<OutputInfo>(ptr);
 
 		Logger?.LogInfo("Configuring video input...");
 		var inputVideoEncodingProperties = VideoEncodingProperties.CreateUncompressed(MediaEncodingSubtypes.Yuy2, (uint)outputInfo.width, (uint)outputInfo.height);
@@ -245,34 +248,38 @@ sealed class Output
 				case TranscodeFailureReason.Unknown:
 					Logger?.Err("Unknown error");
 					break;
+				case TranscodeFailureReason.None:
+				default:
+					break;
 			}
 			return false;
 		}
 
 		return true;
 	}
-	[UnmanagedCallersOnly(EntryPoint = "InitializePlugin", CallConvs = [typeof(CallConvStdcall)])]
-	private static unsafe bool InitializePlugin(uint _)
-	{
-		pluginTable = Unsafe.BitCast<nint, OutputPluginTable>((nint)NativeMemory.Alloc((nuint)sizeof(OutputPluginTable)));
-		pluginTable.flags = (1 << 0) | (1 << 1);
-		pluginTable.pluginName = StringPointer.DangerousAllocateStringPointer("WinRTOutput");
-		pluginTable.fileFilters = StringPointer.DangerousAllocateStringPointer("MP4 (*.mp4)\0*.mp4\0");
-		pluginTable.pluginDescription = StringPointer.DangerousAllocateStringPointer("WinRTOutput");
-		pluginTable.Output = &OutputFile;
-		return true;
-	}
 	[UnmanagedCallersOnly(EntryPoint = "UninitializePlugin", CallConvs = [typeof(CallConvStdcall)])]
 	private static unsafe void UninitializePlugin()
 	{
-		StringPointer.DangerousFreeStringPointer(ref pluginTable.pluginName);
-		StringPointer.DangerousFreeStringPointer(ref pluginTable.fileFilters);
-		StringPointer.DangerousFreeStringPointer(ref pluginTable.pluginDescription);
-		NativeMemory.Free((void*)Unsafe.BitCast<OutputPluginTable, nint>(pluginTable));
+		StringPointer.DangerousFreeStringPointer(PluginTable->pluginName);
+		StringPointer.DangerousFreeStringPointer(PluginTable->fileFilters);
+		StringPointer.DangerousFreeStringPointer(PluginTable->pluginDescription);
+		NativeMemory.Free(PluginTable);
 	}
 	[UnmanagedCallersOnly(EntryPoint = "InitializeLogger", CallConvs = [typeof(CallConvStdcall)])]
 	private static void InitializeLogger(nint ptr) => Logger = new Logging(ptr);
 
 	[UnmanagedCallersOnly(EntryPoint = "GetOutputPluginTable", CallConvs = [typeof(CallConvStdcall)])]
-	private static nint GetOutputPluginTable() => Unsafe.BitCast<OutputPluginTable, nint>(pluginTable);
+	private static unsafe nint GetOutputPluginTable()
+	{
+		if (PluginTable is null)
+		{
+			PluginTable = (OutputPluginTable*)NativeMemory.Alloc(1, (nuint)sizeof(OutputPluginTable));
+			PluginTable->flags = (1 << 0) | (1 << 1);
+			PluginTable->pluginName = StringPointer.DangerousAllocateStringPointer("WinRTOutput");
+			PluginTable->fileFilters = StringPointer.DangerousAllocateStringPointer("MP4 (*.mp4)\0*.mp4\0");
+			PluginTable->pluginDescription = StringPointer.DangerousAllocateStringPointer("WinRTOutput");
+			PluginTable->Output = &OutputFile;
+		}
+		return (nint)PluginTable;
+	}
 }
