@@ -386,6 +386,7 @@ internal sealed partial class Output
 		{
 			ConfigurationText = StringPointer.DangerousAllocateStringPointer("");
 		}
+		Trace($"GetConfigurationText returning 0x{ConfigurationText:X}.");
 		return ConfigurationText;
 	}
 
