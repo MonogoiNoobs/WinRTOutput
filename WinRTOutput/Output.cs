@@ -191,6 +191,10 @@ internal sealed partial class Output
 		internal nint pluginDescription;
 		internal delegate* unmanaged[Stdcall]<nint, bool> Output;
 		internal delegate* unmanaged[Stdcall]<nint, nint, bool> OpenOutputConfiguration;
+		// func_get_config_text in the SDK table. This was missing, which
+		// shifted the two project-config pointers and made the struct
+		// smaller than OUTPUT_PLUGIN_TABLE.
+		internal delegate* unmanaged[Stdcall]<nint> GetConfigurationText;
 		internal delegate* unmanaged[Stdcall]<nint, bool> LoadProjectConfiguration;
 		internal delegate* unmanaged[Stdcall]<nint, bool> SaveProjectConfiguration;
 	}
@@ -385,13 +389,17 @@ internal sealed partial class Output
 		Trace("GetOutputPluginTable entered.");
 		if (PluginTable is null)
 		{
-			PluginTable = (OutputPluginTable*)NativeMemory.Alloc(1, (nuint)sizeof(OutputPluginTable));
+			// AllocZeroed, not Alloc: the config function pointers are left
+			// null on purpose, and uninitialized memory would hand AviUtl2
+			// garbage pointers to call.
+			PluginTable = (OutputPluginTable*)NativeMemory.AllocZeroed(1, (nuint)sizeof(OutputPluginTable));
 			PluginTable->flags = (1 << 0) | (1 << 1);
 			PluginTable->pluginName = StringPointer.DangerousAllocateStringPointer("WinRTOutput");
 			PluginTable->fileFilters = StringPointer.DangerousAllocateStringPointer("MP4 (*.mp4)\0*.mp4\0");
 			PluginTable->pluginDescription = StringPointer.DangerousAllocateStringPointer("WinRTOutput");
 			PluginTable->Output = &OutputFile;
 		}
+		Trace($"GetOutputPluginTable returning 0x{(nint)PluginTable:X}.");
 		return (nint)PluginTable;
 	}
 }
