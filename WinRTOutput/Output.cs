@@ -94,7 +94,13 @@ internal sealed class MediaStreamSourceCallbacks(Output.OutputInfo outputInfo, L
 					return;
 				}
 				outputInfo.SetEstimatedTimeOfCompletion(CurrentVideoFrameIndex, outputInfo.frameCount);
-				var videoFramePixels = outputInfo.GetVideoFramePixels(outputInfo.frameCount, (uint)CurrentVideoFrameIndex);
+				// func_get_video(frame, format). format 'YUY2' = 0x32595559.
+				var videoFramePixels = outputInfo.GetVideoFramePixels(CurrentVideoFrameIndex, 0x32595559u);
+				if (videoFramePixels == null)
+				{
+					request.Sample = null;
+					return;
+				}
 				var videoFrameBuffer = new Windows.Storage.Streams.Buffer((uint)(outputInfo.width * outputInfo.height * 2));
 				new ReadOnlySpan<byte>(videoFramePixels, (int)videoFrameBuffer.Length)
 				.ToArray()
@@ -111,14 +117,26 @@ internal sealed class MediaStreamSourceCallbacks(Output.OutputInfo outputInfo, L
 
 			case AudioStreamDescriptor:
 				logger?.LogInfo("Audio sample requested.");
+				// func_get_audio(start, length, readed, format).
+				// format 1 = WAVE_FORMAT_PCM (PCM 16bit). Ask for at most one second.
+				var requestedSampleCount = Math.Min
+				(
+					outputInfo.audioRate,
+					outputInfo.audioSamplingCount - CurrentAudioSampleIndex
+				);
+				if (requestedSampleCount <= 0)
+				{
+					request.Sample = null;
+					return;
+				}
 				var audioSampleData = outputInfo.GetAudioSample
 				(
-					outputInfo.audioSamplingCount,
-					outputInfo.audioChannelCount,
+					CurrentAudioSampleIndex,
+					requestedSampleCount,
 					out var actualSampleCount,
-					(uint)CurrentAudioSampleIndex
+					1u
 				);
-				if (actualSampleCount == 0)
+				if (actualSampleCount == 0 || audioSampleData == null)
 				{
 					request.Sample = null;
 					return;
@@ -133,9 +151,9 @@ internal sealed class MediaStreamSourceCallbacks(Output.OutputInfo outputInfo, L
 				request.Sample = MediaStreamSample.CreateFromBuffer
 				(
 					audioSampleBuffer,
-					TimeSpan.FromSeconds((double)outputInfo.audioSamplingCount / outputInfo.audioRate)
+					TimeSpan.FromSeconds((double)CurrentAudioSampleIndex / outputInfo.audioRate)
 				);
-				CurrentAudioSampleIndex += outputInfo.audioRate;
+				CurrentAudioSampleIndex += actualSampleCount;
 				return;
 
 			default:
@@ -144,7 +162,7 @@ internal sealed class MediaStreamSourceCallbacks(Output.OutputInfo outputInfo, L
 	}
 }
 
-internal sealed class Output
+internal sealed partial class Output
 {
 	[StructLayout(LayoutKind.Sequential, CharSet = CharSet.Auto)]
 	internal readonly unsafe struct OutputInfo
@@ -180,12 +198,77 @@ internal sealed class Output
 	private static Logging? Logger { get; set; }
 	private static unsafe OutputPluginTable* PluginTable { get; set; }
 
+	// WinRT apartment initialization for the dedicated worker thread.
+	// RO_INIT_MULTITHREADED = 1. S_OK (0) and S_FALSE (1, already initialized
+	// for MTA) are both success; only pair RoUninitialize with a success.
+	[LibraryImport("combase.dll")]
+	private static partial int RoInitialize(int initType);
+	[LibraryImport("combase.dll")]
+	private static partial void RoUninitialize();
+
+	// The plugin entry point is synchronous and cannot be async. Blocking this
+	// thread is expected; what must not be blocked is the thread that owns the
+	// WinRT objects and receives MediaStreamSource events. So the whole WinRT
+	// pipeline (object creation included) runs on one dedicated MTA thread
+	// with no SynchronizationContext, and this thread only joins it.
 	[UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
 	private static bool OutputFile(nint ptr)
 	{
-		Logger?.LogInfo("Beginning...");
-		var outputInfo = Marshal.PtrToStructure<OutputInfo>(ptr);
+		try
+		{
+			Logger?.LogInfo("Beginning...");
+			var outputInfo = Marshal.PtrToStructure<OutputInfo>(ptr);
+			// Copy the destination out while the pointer is known to be valid.
+			var destination = Marshal.PtrToStringUni(outputInfo.destination)
+				?? throw new InvalidOperationException("destination is null");
 
+			var result = false;
+			Exception? failure = null;
+			var thread = new Thread(() =>
+			{
+				var hr = RoInitialize(1);
+				try
+				{
+					if (hr < 0)
+					{
+						throw new InvalidOperationException($"RoInitialize failed: 0x{hr:X8}");
+					}
+					result = OutputFileAsync(outputInfo, destination).GetAwaiter().GetResult();
+				}
+				catch (Exception ex)
+				{
+					failure = ex;
+				}
+				finally
+				{
+					if (hr >= 0)
+					{
+						RoUninitialize();
+					}
+				}
+			});
+			thread.SetApartmentState(ApartmentState.MTA);
+			thread.Name = "WinRTOutput";
+			thread.Start();
+			thread.Join();
+
+			if (failure is not null)
+			{
+				Logger?.Err(failure.ToString());
+				return false;
+			}
+			return result;
+		}
+		catch (Exception ex)
+		{
+			// Never let an exception cross into AviUtl2.
+			Logger?.Err(ex.ToString());
+			return false;
+		}
+	}
+
+	private static async Task<bool> OutputFileAsync(OutputInfo outputInfo, string destination)
+	{
 		Logger?.LogInfo("Configuring video input...");
 		var inputVideoEncodingProperties = VideoEncodingProperties.CreateUncompressed(MediaEncodingSubtypes.Yuy2, (uint)outputInfo.width, (uint)outputInfo.height);
 		var inputVideoStreamDescriptor = new VideoStreamDescriptor(inputVideoEncodingProperties);
@@ -213,29 +296,22 @@ internal sealed class Output
 		};
 
 		Logger?.LogInfo("Preparing destination file...");
-		using var outputDestination = Task.Run(async () => await FileRandomAccessStream.OpenAsync
+		using var outputDestination = await FileRandomAccessStream.OpenAsync
 			(
-			Marshal.PtrToStringUni(outputInfo.destination),
+			destination,
 			FileAccessMode.ReadWrite,
 			StorageOpenOptions.AllowReadersAndWriters,
 			FileOpenDisposition.CreateAlways
-			))
-			.GetAwaiter().GetResult();
+			).AsTask().ConfigureAwait(false);
 
 		Logger?.LogInfo("Preparing transcoder...");
-		var result = Task.Run(async () => await mediaTranscoder.PrepareMediaStreamSourceTranscodeAsync
+		var result = await mediaTranscoder.PrepareMediaStreamSourceTranscodeAsync
 			(
 			mediaStreamSource,
 			outputDestination,
 			mediaEncodingProfile
-			))
-			.GetAwaiter().GetResult();
-		if (result.CanTranscode)
-		{
-			Logger?.LogInfo("Working...");
-			Task.Run(async () => await result.TranscodeAsync()).GetAwaiter().GetResult();
-		}
-		else
+			).AsTask().ConfigureAwait(false);
+		if (!result.CanTranscode)
 		{
 			switch (result.FailureReason)
 			{
@@ -255,6 +331,9 @@ internal sealed class Output
 			return false;
 		}
 
+		Logger?.LogInfo("Working...");
+		await result.TranscodeAsync().AsTask().ConfigureAwait(false);
+		Logger?.LogInfo("Done.");
 		return true;
 	}
 	[UnmanagedCallersOnly(EntryPoint = "UninitializePlugin", CallConvs = [typeof(CallConvStdcall)])]
