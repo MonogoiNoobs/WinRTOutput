@@ -195,6 +195,27 @@ internal sealed partial class Output
 		internal delegate* unmanaged[Stdcall]<nint, bool> SaveProjectConfiguration;
 	}
 
+
+	// Temporary file trace: the AviUtl log shows nothing before the freeze,
+	// so record entry points to a file to find where it actually stops.
+	private static readonly object TraceLock = new();
+	private static void Trace(string message)
+	{
+		try
+		{
+			lock (TraceLock)
+			{
+				File.AppendAllText(
+					Path.Combine(Path.GetTempPath(), "winrtoutput-trace.log"),
+					$"{DateTime.Now:HH:mm:ss.fff} [{Environment.CurrentManagedThreadId}] {message}\n");
+			}
+		}
+		catch
+		{
+			// Tracing must never break output.
+		}
+	}
+
 	private static Logging? Logger { get; set; }
 	private static unsafe OutputPluginTable* PluginTable { get; set; }
 
@@ -214,9 +235,11 @@ internal sealed partial class Output
 	[UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
 	private static bool OutputFile(nint ptr)
 	{
+		Trace($"OutputFile entered. Logger is {(Logger is null ? "null" : "set")}.");
 		try
 		{
 			Logger?.LogInfo("Beginning...");
+			Trace("Beginning... logged.");
 			var outputInfo = Marshal.PtrToStructure<OutputInfo>(ptr);
 			// Copy the destination out while the pointer is known to be valid.
 			var destination = Marshal.PtrToStringUni(outputInfo.destination)
@@ -226,7 +249,9 @@ internal sealed partial class Output
 			Exception? failure = null;
 			var thread = new Thread(() =>
 			{
+				Trace("Worker thread entered.");
 				var hr = RoInitialize(1);
+				Trace($"RoInitialize returned 0x{hr:X8}.");
 				try
 				{
 					if (hr < 0)
@@ -249,8 +274,10 @@ internal sealed partial class Output
 			});
 			thread.SetApartmentState(ApartmentState.MTA);
 			thread.Name = "WinRTOutput";
+			Trace("Starting worker thread.");
 			thread.Start();
 			thread.Join();
+			Trace($"Worker thread joined. result={result}, failure={(failure is null ? "none" : failure.GetType().Name)}");
 
 			if (failure is not null)
 			{
@@ -345,11 +372,17 @@ internal sealed partial class Output
 		NativeMemory.Free(PluginTable);
 	}
 	[UnmanagedCallersOnly(EntryPoint = "InitializeLogger", CallConvs = [typeof(CallConvStdcall)])]
-	private static void InitializeLogger(nint ptr) => Logger = new Logging(ptr);
+	private static void InitializeLogger(nint ptr)
+	{
+		Trace("InitializeLogger entered.");
+		Logger = new Logging(ptr);
+		Trace("InitializeLogger done.");
+	}
 
 	[UnmanagedCallersOnly(EntryPoint = "GetOutputPluginTable", CallConvs = [typeof(CallConvStdcall)])]
 	private static unsafe nint GetOutputPluginTable()
 	{
+		Trace("GetOutputPluginTable entered.");
 		if (PluginTable is null)
 		{
 			PluginTable = (OutputPluginTable*)NativeMemory.Alloc(1, (nuint)sizeof(OutputPluginTable));
