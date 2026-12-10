@@ -87,8 +87,7 @@ internal sealed class MediaStreamSourceCallbacks(Output.OutputInfo outputInfo, L
 		switch (request.StreamDescriptor)
 		{
 			case VideoStreamDescriptor:
-				logger?.LogInfo("Video sample requested.");
-				if (CurrentVideoFrameIndex >= outputInfo.frameCount)
+					if (CurrentVideoFrameIndex >= outputInfo.frameCount)
 				{
 					request.Sample = null;
 					return;
@@ -102,22 +101,25 @@ internal sealed class MediaStreamSourceCallbacks(Output.OutputInfo outputInfo, L
 					return;
 				}
 				var videoFrameBuffer = new Windows.Storage.Streams.Buffer((uint)(outputInfo.width * outputInfo.height * 2));
+				// Buffer.Length starts at 0, not Capacity. Without this the
+				// copy below copies nothing and every sample is empty.
+				videoFrameBuffer.Length = videoFrameBuffer.Capacity;
 				new ReadOnlySpan<byte>(videoFramePixels, (int)videoFrameBuffer.Length)
 				.ToArray()
 				.AsSpan()
 				.CopyTo(videoFrameBuffer);
-				request.Sample = MediaStreamSample.CreateFromBuffer
+				var videoSample = MediaStreamSample.CreateFromBuffer
 				(
 					videoFrameBuffer,
 					TimeSpan.FromSeconds((double)outputInfo.scale / outputInfo.rate * CurrentVideoFrameIndex)
 				);
+				videoSample.Duration = TimeSpan.FromSeconds((double)outputInfo.scale / outputInfo.rate);
+				request.Sample = videoSample;
 				++CurrentVideoFrameIndex;
 				return;
 
-
 			case AudioStreamDescriptor:
-				logger?.LogInfo("Audio sample requested.");
-				// func_get_audio(start, length, readed, format).
+					// func_get_audio(start, length, readed, format).
 				// format 1 = WAVE_FORMAT_PCM (PCM 16bit). Ask for at most one second.
 				var requestedSampleCount = Math.Min
 				(
@@ -143,16 +145,19 @@ internal sealed class MediaStreamSourceCallbacks(Output.OutputInfo outputInfo, L
 				}
 
 				var audioSampleBuffer = new Windows.Storage.Streams.Buffer((uint)(actualSampleCount * outputInfo.audioChannelCount * 2));
+				audioSampleBuffer.Length = audioSampleBuffer.Capacity;
 
 				new ReadOnlySpan<byte>(audioSampleData, (int)audioSampleBuffer.Length)
 				.ToArray()
 				.AsSpan()
 				.CopyTo(audioSampleBuffer);
-				request.Sample = MediaStreamSample.CreateFromBuffer
+				var audioSample = MediaStreamSample.CreateFromBuffer
 				(
 					audioSampleBuffer,
 					TimeSpan.FromSeconds((double)CurrentAudioSampleIndex / outputInfo.audioRate)
 				);
+				audioSample.Duration = TimeSpan.FromSeconds((double)actualSampleCount / outputInfo.audioRate);
+				request.Sample = audioSample;
 				CurrentAudioSampleIndex += actualSampleCount;
 				return;
 
@@ -199,27 +204,6 @@ internal sealed partial class Output
 		internal delegate* unmanaged[Stdcall]<nint, bool> SaveProjectConfiguration;
 	}
 
-
-	// Temporary file trace: the AviUtl log shows nothing before the freeze,
-	// so record entry points to a file to find where it actually stops.
-	private static readonly object TraceLock = new();
-	private static void Trace(string message)
-	{
-		try
-		{
-			lock (TraceLock)
-			{
-				File.AppendAllText(
-					Path.Combine(Path.GetTempPath(), "winrtoutput-trace.log"),
-					$"{DateTime.Now:HH:mm:ss.fff} [{Environment.CurrentManagedThreadId}] {message}\n");
-			}
-		}
-		catch
-		{
-			// Tracing must never break output.
-		}
-	}
-
 	private static Logging? Logger { get; set; }
 	private static unsafe OutputPluginTable* PluginTable { get; set; }
 
@@ -239,11 +223,14 @@ internal sealed partial class Output
 	[UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
 	private static bool OutputFile(nint ptr)
 	{
-		Trace($"OutputFile entered. Logger is {(Logger is null ? "null" : "set")}.");
+		return OutputFileCore(ptr);
+	}
+
+	private static bool OutputFileCore(nint ptr)
+	{
 		try
 		{
 			Logger?.LogInfo("Beginning...");
-			Trace("Beginning... logged.");
 			var outputInfo = Marshal.PtrToStructure<OutputInfo>(ptr);
 			// Copy the destination out while the pointer is known to be valid.
 			var destination = Marshal.PtrToStringUni(outputInfo.destination)
@@ -253,9 +240,7 @@ internal sealed partial class Output
 			Exception? failure = null;
 			var thread = new Thread(() =>
 			{
-				Trace("Worker thread entered.");
 				var hr = RoInitialize(1);
-				Trace($"RoInitialize returned 0x{hr:X8}.");
 				try
 				{
 					if (hr < 0)
@@ -278,10 +263,8 @@ internal sealed partial class Output
 			});
 			thread.SetApartmentState(ApartmentState.MTA);
 			thread.Name = "WinRTOutput";
-			Trace("Starting worker thread.");
 			thread.Start();
 			thread.Join();
-			Trace($"Worker thread joined. result={result}, failure={(failure is null ? "none" : failure.GetType().Name)}");
 
 			if (failure is not null)
 			{
@@ -300,6 +283,7 @@ internal sealed partial class Output
 
 	private static async Task<bool> OutputFileAsync(OutputInfo outputInfo, string destination)
 	{
+		Logger?.LogInfo($"Input: {outputInfo.width}x{outputInfo.height} {outputInfo.rate}/{outputInfo.scale}fps {outputInfo.frameCount} frames, audio {outputInfo.audioRate}Hz {outputInfo.audioChannelCount}ch {outputInfo.audioSamplingCount} samples.");
 		Logger?.LogInfo("Configuring video input...");
 		var inputVideoEncodingProperties = VideoEncodingProperties.CreateUncompressed(MediaEncodingSubtypes.Yuy2, (uint)outputInfo.width, (uint)outputInfo.height);
 		var inputVideoStreamDescriptor = new VideoStreamDescriptor(inputVideoEncodingProperties);
@@ -367,12 +351,9 @@ internal sealed partial class Output
 		Logger?.LogInfo("Done.");
 		return true;
 	}
-	// Temporary traced stubs: find out whether AviUtl2 calls any of
-	// these between the save dialog and func_output.
 	[UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
 	private static bool OpenOutputConfiguration(nint hwnd, nint dllHinst)
 	{
-		Trace("OpenOutputConfiguration entered.");
 		return true;
 	}
 
@@ -381,26 +362,22 @@ internal sealed partial class Output
 	[UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
 	private static nint GetConfigurationText()
 	{
-		Trace("GetConfigurationText entered.");
 		if (ConfigurationText == 0)
 		{
 			ConfigurationText = StringPointer.DangerousAllocateStringPointer("");
 		}
-		Trace($"GetConfigurationText returning 0x{ConfigurationText:X}.");
 		return ConfigurationText;
 	}
 
 	[UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
 	private static bool LoadProjectConfiguration(nint project)
 	{
-		Trace("LoadProjectConfiguration entered.");
 		return true;
 	}
 
 	[UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
 	private static bool SaveProjectConfiguration(nint project)
 	{
-		Trace("SaveProjectConfiguration entered.");
 		return true;
 	}
 
@@ -415,15 +392,12 @@ internal sealed partial class Output
 	[UnmanagedCallersOnly(EntryPoint = "InitializeLogger", CallConvs = [typeof(CallConvStdcall)])]
 	private static void InitializeLogger(nint ptr)
 	{
-		Trace("InitializeLogger entered.");
 		Logger = new Logging(ptr);
-		Trace("InitializeLogger done.");
 	}
 
 	[UnmanagedCallersOnly(EntryPoint = "GetOutputPluginTable", CallConvs = [typeof(CallConvStdcall)])]
 	private static unsafe nint GetOutputPluginTable()
 	{
-		Trace("GetOutputPluginTable entered.");
 		if (PluginTable is null)
 		{
 			// AllocZeroed, not Alloc: the config function pointers are left
@@ -440,7 +414,6 @@ internal sealed partial class Output
 			PluginTable->LoadProjectConfiguration = &LoadProjectConfiguration;
 			PluginTable->SaveProjectConfiguration = &SaveProjectConfiguration;
 		}
-		Trace($"GetOutputPluginTable returning 0x{(nint)PluginTable:X}.");
 		return (nint)PluginTable;
 	}
 }
