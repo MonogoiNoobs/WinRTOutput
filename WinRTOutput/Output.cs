@@ -367,6 +367,42 @@ internal sealed partial class Output
 		Logger?.LogInfo("Done.");
 		return true;
 	}
+	// Temporary traced stubs: find out whether AviUtl2 calls any of
+	// these between the save dialog and func_output.
+	[UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
+	private static bool OpenOutputConfiguration(nint hwnd, nint dllHinst)
+	{
+		Trace("OpenOutputConfiguration entered.");
+		return true;
+	}
+
+	private static nint ConfigurationText { get; set; }
+
+	[UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
+	private static nint GetConfigurationText()
+	{
+		Trace("GetConfigurationText entered.");
+		if (ConfigurationText == 0)
+		{
+			ConfigurationText = StringPointer.DangerousAllocateStringPointer("");
+		}
+		return ConfigurationText;
+	}
+
+	[UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
+	private static bool LoadProjectConfiguration(nint project)
+	{
+		Trace("LoadProjectConfiguration entered.");
+		return true;
+	}
+
+	[UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
+	private static bool SaveProjectConfiguration(nint project)
+	{
+		Trace("SaveProjectConfiguration entered.");
+		return true;
+	}
+
 	[UnmanagedCallersOnly(EntryPoint = "UninitializePlugin", CallConvs = [typeof(CallConvStdcall)])]
 	private static unsafe void UninitializePlugin()
 	{
@@ -398,6 +434,10 @@ internal sealed partial class Output
 			PluginTable->fileFilters = StringPointer.DangerousAllocateStringPointer("MP4 (*.mp4)\0*.mp4\0");
 			PluginTable->pluginDescription = StringPointer.DangerousAllocateStringPointer("WinRTOutput");
 			PluginTable->Output = &OutputFile;
+			PluginTable->OpenOutputConfiguration = &OpenOutputConfiguration;
+			PluginTable->GetConfigurationText = &GetConfigurationText;
+			PluginTable->LoadProjectConfiguration = &LoadProjectConfiguration;
+			PluginTable->SaveProjectConfiguration = &SaveProjectConfiguration;
 		}
 		Trace($"GetOutputPluginTable returning 0x{(nint)PluginTable:X}.");
 		return (nint)PluginTable;
