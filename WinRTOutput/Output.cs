@@ -1,6 +1,5 @@
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
-using System.Runtime.InteropServices.WindowsRuntime;
 using Windows.Media.Core;
 using Windows.Media.MediaProperties;
 using Windows.Media.Transcoding;
@@ -40,9 +39,6 @@ static partial class Output
 		internal nint PluginDescription;
 		internal delegate* unmanaged[Stdcall]<nint, bool> Output;
 		internal delegate* unmanaged[Stdcall]<nint, nint, bool> OpenOutputConfiguration;
-		// func_get_config_text in the SDK table. This was missing, which
-		// shifted the two project-config pointers and made the struct
-		// smaller than OUTPUT_PLUGIN_TABLE.
 		internal delegate* unmanaged[Stdcall]<nint> GetConfigurationText;
 		internal delegate* unmanaged[Stdcall]<nint, bool> LoadProjectConfiguration;
 		internal delegate* unmanaged[Stdcall]<nint, bool> SaveProjectConfiguration;
@@ -278,9 +274,9 @@ static partial class Output
 			// garbage pointers to call.
 			PluginTable = (OutputPluginTable*)NativeMemory.AllocZeroed(1, (nuint)sizeof(OutputPluginTable));
 			PluginTable->Flags = (1 << 0) | (1 << 1) | (1 << 3); // video, audio, project config
-			PluginTable->PluginName = StringPointer.DangerousAllocateStringPointer("WinRTOutput");
+			PluginTable->PluginName = StringPointer.DangerousAllocateStringPointer("WinRT 出力");
 			PluginTable->FileFilters = StringPointer.DangerousAllocateStringPointer("MP4 (*.mp4)\0*.mp4\0WMV (*.wmv)\0*.wmv\0AVI (*.avi)\0*.avi\0M4A (*.m4a)\0*.m4a\0MP3 (*.mp3)\0*.mp3\0WMA (*.wma)\0*.wma\0WAV (*.wav)\0*.wav\0FLAC (*.flac)\0*.flac\0");
-			PluginTable->PluginDescription = StringPointer.DangerousAllocateStringPointer("WinRTOutput");
+			PluginTable->PluginDescription = StringPointer.DangerousAllocateStringPointer("WinRTOutput.auo2 (github.com/MonogoiNoobs)");
 			PluginTable->Output = &OutputFile;
 			PluginTable->OpenOutputConfiguration = &OutputConfiguration.OpenOutputConfiguration;
 			PluginTable->GetConfigurationText = &OutputConfiguration.GetConfigurationText;

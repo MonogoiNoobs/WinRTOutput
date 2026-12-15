@@ -36,7 +36,7 @@ internal static class OutputConfiguration
 		}
 
 		ConfigurationText = StringPointer.DangerousAllocateStringPointer(
-			$"Video {VideoQuality}, Audio {AudioQuality}, MP4 {Mp4Codec}, M4A {M4aCodec}, Hardware acceleration {(IsHardwareAccelerationEnabled ? "on" : "off")}");
+			$"{VideoQuality}, audio q={AudioQuality}, MP4={Mp4Codec}, M4A={M4aCodec}, {(IsHardwareAccelerationEnabled ? "hardware" : "software")}");
 		return ConfigurationText;
 	}
 
@@ -62,10 +62,10 @@ internal static class OutputConfiguration
 	];
 	private static readonly string[] VideoQualityNames =
 	[
-		"Uhd4320p", "Uhd2160p", "HD1080p", "HD720p",
-		"Wvga", "Ntsc", "Pal", "Vga", "Qvga",
+		"4320p", "2160p", "1080p", "720p",
+		"WVGA", "NTSC (アナログ)", "PAL", "VGA", "QVGA",
 	];
-	private static readonly string[] AudioQualityNames = ["High", "Medium", "Low"];
+	private static readonly string[] AudioQualityNames = ["高 (48,000Hz/192kbps)", "中 (44,100Hz/128kbps)", "低 (44,100Hz/96kbps)"];
 	private static readonly AudioEncodingQuality[] AudioQualities =
 	[
 		AudioEncodingQuality.High,
@@ -73,9 +73,9 @@ internal static class OutputConfiguration
 		AudioEncodingQuality.Low,
 	];
 	private static readonly Mp4VideoCodec[] Mp4Codecs = [Mp4VideoCodec.H264, Mp4VideoCodec.Hevc, Mp4VideoCodec.Vp9, Mp4VideoCodec.Av1];
-	private static readonly string[] Mp4CodecNames = ["H.264", "HEVC", "VP9", "AV1"];
+	private static readonly string[] Mp4CodecNames = ["H.264", "HEVC (ハードウェア アクセラレーション推奨)", "VP9 (非推奨)", "AV1 (非推奨)"];
 	private static readonly M4aAudioCodec[] M4aCodecs = [M4aAudioCodec.Aac, M4aAudioCodec.Alac];
-	private static readonly string[] M4aCodecNames = ["AAC", "ALAC"];
+	private static readonly string[] M4aCodecNames = ["AAC", "Apple® Lossless"];
 
 	[StructLayout(LayoutKind.Sequential)]
 	private readonly unsafe struct ProjectFile
@@ -315,11 +315,11 @@ internal static class OutputConfiguration
 			Control("COMBOBOX", "", (WINDOW_STYLE)CBS_DROPDOWNLIST | WINDOW_STYLE.WS_VSCROLL | WINDOW_STYLE.WS_TABSTOP, 160, 16, 240, 200, VideoQualityComboId);
 			Control("STATIC", "音声品質", default, 20, 64, 120, 24, -1);
 			Control("COMBOBOX", "", (WINDOW_STYLE)CBS_DROPDOWNLIST | WINDOW_STYLE.WS_VSCROLL | WINDOW_STYLE.WS_TABSTOP, 160, 60, 240, 200, AudioQualityComboId);
-			Control("STATIC", "MP4映像", default, 20, 108, 120, 24, -1);
+			Control("STATIC", "MP4 形式", default, 20, 108, 120, 24, -1);
 			Control("COMBOBOX", "", (WINDOW_STYLE)CBS_DROPDOWNLIST | WINDOW_STYLE.WS_VSCROLL | WINDOW_STYLE.WS_TABSTOP, 160, 104, 240, 200, Mp4CodecComboId);
-			Control("STATIC", "M4A音声", default, 20, 152, 120, 24, -1);
+			Control("STATIC", "M4A 形式", default, 20, 152, 120, 24, -1);
 			Control("COMBOBOX", "", (WINDOW_STYLE)CBS_DROPDOWNLIST | WINDOW_STYLE.WS_VSCROLL | WINDOW_STYLE.WS_TABSTOP, 160, 148, 240, 200, M4aCodecComboId);
-			Control("BUTTON", "ハードウェアアクセラレーション", (WINDOW_STYLE)BS_AUTOCHECKBOX | WINDOW_STYLE.WS_TABSTOP, 20, 196, 360, 24, HardwareAccelerationCheckId);
+			Control("BUTTON", "ハードウェア アクセラレーション", (WINDOW_STYLE)BS_AUTOCHECKBOX | WINDOW_STYLE.WS_TABSTOP, 20, 196, 360, 24, HardwareAccelerationCheckId);
 			Control("BUTTON", "OK", (WINDOW_STYLE)BS_DEFPUSHBUTTON | WINDOW_STYLE.WS_TABSTOP, 180, 256, 100, 28, 1);
 			Control("BUTTON", "キャンセル", WINDOW_STYLE.WS_TABSTOP, 300, 256, 100, 28, 2);
 

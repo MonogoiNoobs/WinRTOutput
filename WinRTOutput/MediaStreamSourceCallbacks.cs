@@ -1,6 +1,5 @@
 using System.Runtime.InteropServices.WindowsRuntime;
 using Windows.Media.Core;
-using Windows.Media.MediaProperties;
 
 namespace WinRTOutput;
 
