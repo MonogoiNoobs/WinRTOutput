@@ -1,0 +1,315 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using Windows.Media.MediaProperties;
+using Windows.Win32;
+using Windows.Win32.Foundation;
+using Windows.Win32.Graphics.Gdi;
+using Windows.Win32.UI.WindowsAndMessaging;
+
+namespace WinRTOutput;
+
+// Settings, their project-file persistence, and the configuration dialog.
+internal static class OutputConfiguration
+{
+	private static nint ConfigurationText { get; set; }
+
+	[UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
+	internal static nint GetConfigurationText()
+	{
+		if (ConfigurationText != 0)
+		{
+			StringPointer.DangerousFreeStringPointer(ConfigurationText);
+		}
+
+		ConfigurationText = StringPointer.DangerousAllocateStringPointer(
+			$"Video {VideoQuality}, Audio {AudioQuality}, Hardware acceleration {(IsHardwareAccelerationEnabled ? "on" : "off")}");
+		return ConfigurationText;
+	}
+
+	// Settings, persisted in the project file. The defaults match the
+	// values that were hard-coded before the dialog existed.
+	internal static VideoEncodingQuality VideoQuality { get; private set; } = VideoEncodingQuality.HD1080p;
+	internal static AudioEncodingQuality AudioQuality { get; private set; } = AudioEncodingQuality.High;
+	internal static bool IsHardwareAccelerationEnabled { get; private set; } = true;
+
+	private static readonly VideoEncodingQuality[] VideoQualities =
+	[
+		VideoEncodingQuality.Uhd4320p,
+		VideoEncodingQuality.Uhd2160p,
+		VideoEncodingQuality.HD1080p,
+		VideoEncodingQuality.HD720p,
+		VideoEncodingQuality.Wvga,
+		VideoEncodingQuality.Ntsc,
+		VideoEncodingQuality.Pal,
+		VideoEncodingQuality.Vga,
+		VideoEncodingQuality.Qvga,
+	];
+	private static readonly string[] VideoQualityNames =
+	[
+		"Uhd4320p", "Uhd2160p", "HD1080p", "HD720p",
+		"Wvga", "Ntsc", "Pal", "Vga", "Qvga",
+	];
+	private static readonly string[] AudioQualityNames = ["High", "Medium", "Low"];
+	private static readonly AudioEncodingQuality[] AudioQualities =
+	[
+		AudioEncodingQuality.High,
+		AudioEncodingQuality.Medium,
+		AudioEncodingQuality.Low,
+	];
+
+	[StructLayout(LayoutKind.Sequential)]
+	private readonly unsafe struct ProjectFile
+	{
+		internal readonly delegate* unmanaged[Stdcall]<nint, nint> GetParamString;
+		internal readonly delegate* unmanaged[Stdcall]<nint, nint, void> SetParamString;
+	}
+
+	private static unsafe string? GetProjectParam(ProjectFile project, string key)
+	{
+		var keyBytes = System.Text.Encoding.UTF8.GetBytes(key + '\0');
+		fixed (byte* keyPtr = keyBytes)
+		{
+			var value = project.GetParamString((nint)keyPtr);
+			return value == 0 ? null : Marshal.PtrToStringUTF8(value);
+		}
+	}
+
+	private static unsafe void SetProjectParam(ProjectFile project, string key, string value)
+	{
+		var keyBytes = System.Text.Encoding.UTF8.GetBytes(key + '\0');
+		var valueBytes = System.Text.Encoding.UTF8.GetBytes(value + '\0');
+		fixed (byte* keyPtr = keyBytes)
+		fixed (byte* valuePtr = valueBytes)
+		{
+			project.SetParamString((nint)keyPtr, (nint)valuePtr);
+		}
+	}
+
+	private static T ParseQuality<T>(string? value, T[] values, T fallback) where T : struct, Enum
+	{
+		if (int.TryParse(value, System.Globalization.CultureInfo.InvariantCulture, out var parsed))
+		{
+			foreach (var candidate in values)
+			{
+				if (Convert.ToInt32(candidate, System.Globalization.CultureInfo.InvariantCulture) == parsed)
+				{
+					return candidate;
+				}
+			}
+		}
+
+		return fallback;
+	}
+
+	[UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
+	internal static bool LoadProjectConfiguration(nint project)
+	{
+		var projectFile = Marshal.PtrToStructure<ProjectFile>(project);
+		VideoQuality = ParseQuality(GetProjectParam(projectFile, "WinRTOutput: Video quality"), VideoQualities, VideoQuality);
+		AudioQuality = ParseQuality(GetProjectParam(projectFile, "WinRTOutput: Audio quality"), AudioQualities, AudioQuality);
+		IsHardwareAccelerationEnabled = GetProjectParam(projectFile, "WinRTOutput: Hardware acceleration") != "0";
+		return true;
+	}
+
+	[UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
+	internal static bool SaveProjectConfiguration(nint project)
+	{
+		var projectFile = Marshal.PtrToStructure<ProjectFile>(project);
+		SetProjectParam(projectFile, "WinRTOutput: Video quality", ((int)VideoQuality).ToString(System.Globalization.CultureInfo.InvariantCulture));
+		SetProjectParam(projectFile, "WinRTOutput: Audio quality", ((int)AudioQuality).ToString(System.Globalization.CultureInfo.InvariantCulture));
+		SetProjectParam(projectFile, "WinRTOutput: Hardware acceleration", IsHardwareAccelerationEnabled ? "1" : "0");
+		return true;
+	}
+
+	private const int VideoQualityComboId = 1001;
+	private const int AudioQualityComboId = 1002;
+	private const int HardwareAccelerationCheckId = 1003;
+
+	private static unsafe void AddComboItems<T>(HWND dialog, int id, string[] names, T[] values, T selected) where T : struct, Enum
+	{
+		var combo = PInvoke.GetDlgItem(dialog, id);
+		for (var i = 0; i < values.Length; ++i)
+		{
+			fixed (char* name = names[i])
+			{
+				_ = PInvoke.SendMessage(combo, PInvoke.CB_ADDSTRING, default, new LPARAM((nint)name));
+			}
+
+			if (values[i].Equals(selected))
+			{
+				_ = PInvoke.SendMessage(combo, PInvoke.CB_SETCURSEL, new WPARAM((nuint)i), default);
+			}
+		}
+	}
+
+	[UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
+	private static LRESULT ConfigurationWindowProc(HWND window, uint message, WPARAM wParam, LPARAM lParam)
+	{
+		try
+		{
+			return ConfigurationWindowProcCore(window, message, wParam, lParam);
+		}
+	#pragma warning disable CA1031 // Do not catch general exception types
+		catch (Exception ex)
+	#pragma warning restore CA1031 // Do not catch general exception types
+		{
+			// Never let an exception cross into user32.
+			Output.Logger?.Error(ex.ToString());
+			_ = PInvoke.DestroyWindow(window);
+			return default;
+		}
+	}
+
+	private static LRESULT ConfigurationWindowProcCore(HWND window, uint message, WPARAM wParam, LPARAM lParam)
+	{
+		const int IDOK = 1;
+		const int IDCANCEL = 2;
+
+		switch (message)
+		{
+			case PInvoke.WM_COMMAND:
+				switch ((int)(wParam.Value & 0xFFFF))
+				{
+					case IDOK:
+						var videoIndex = (int)PInvoke.SendMessage(PInvoke.GetDlgItem(window, VideoQualityComboId), PInvoke.CB_GETCURSEL, default, default).Value;
+						if (videoIndex >= 0 && videoIndex < VideoQualities.Length)
+						{
+							VideoQuality = VideoQualities[videoIndex];
+						}
+
+						var audioIndex = (int)PInvoke.SendMessage(PInvoke.GetDlgItem(window, AudioQualityComboId), PInvoke.CB_GETCURSEL, default, default).Value;
+						if (audioIndex >= 0 && audioIndex < AudioQualities.Length)
+						{
+							AudioQuality = AudioQualities[audioIndex];
+						}
+
+						IsHardwareAccelerationEnabled = PInvoke.SendMessage(PInvoke.GetDlgItem(window, HardwareAccelerationCheckId), PInvoke.BM_GETCHECK, default, default).Value != 0;
+						_ = PInvoke.DestroyWindow(window);
+						return default;
+					case IDCANCEL:
+						_ = PInvoke.DestroyWindow(window);
+						return default;
+					default:
+						return PInvoke.DefWindowProc(window, message, wParam, lParam);
+				}
+			case PInvoke.WM_CLOSE:
+				_ = PInvoke.DestroyWindow(window);
+				return default;
+			default:
+				return PInvoke.DefWindowProc(window, message, wParam, lParam);
+		}
+	}
+
+	private static bool IsConfigurationClassRegistered { get; set; }
+
+	// A plain window with child controls and its own modal loop.
+	// DialogBoxIndirectParam with an in-memory template returned -1
+	// and then faulted inside user32, so the template path is avoided.
+	[UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
+	internal static unsafe bool OpenOutputConfiguration(nint hwnd, nint dllInstance)
+	{
+		const uint CBS_DROPDOWNLIST = 0x00000003;
+		const uint BS_AUTOCHECKBOX = 0x00000003;
+		const uint BS_DEFPUSHBUTTON = 0x00000001;
+		const int CW_USEDEFAULT = unchecked((int)0x80000000);
+
+		try
+		{
+			var parent = new HWND((void*)hwnd);
+			var instance = new HINSTANCE((void*)dllInstance);
+
+			if (!IsConfigurationClassRegistered)
+			{
+				fixed (char* className = "WinRTOutputConfiguration")
+				{
+					var windowClass = new WNDCLASSEXW
+					{
+						cbSize = (uint)sizeof(WNDCLASSEXW),
+						lpfnWndProc = &ConfigurationWindowProc,
+						hInstance = instance,
+						hCursor = PInvoke.LoadCursor(default, PInvoke.IDC_ARROW),
+						hbrBackground = new HBRUSH((void*)((int)SYS_COLOR_INDEX.COLOR_WINDOW + 1)),
+						lpszClassName = className,
+					};
+					if (PInvoke.RegisterClassEx(in windowClass) == 0)
+					{
+						Output.Logger?.Error($"RegisterClassEx failed: {Marshal.GetLastWin32Error()}");
+						return false;
+					}
+				}
+
+				IsConfigurationClassRegistered = true;
+			}
+
+			HWND dialog;
+			fixed (char* className = "WinRTOutputConfiguration")
+			fixed (char* title = "WinRTOutput 設定")
+			{
+				dialog = PInvoke.CreateWindowEx(
+					WINDOW_EX_STYLE.WS_EX_DLGMODALFRAME, className, title,
+					WINDOW_STYLE.WS_POPUP | WINDOW_STYLE.WS_CAPTION | WINDOW_STYLE.WS_SYSMENU | WINDOW_STYLE.WS_VISIBLE,
+					CW_USEDEFAULT, CW_USEDEFAULT, 460, 240, parent, default, instance, null);
+			}
+
+			if (dialog.IsNull)
+			{
+				Output.Logger?.Error($"CreateWindowEx failed: {Marshal.GetLastWin32Error()}");
+				return false;
+			}
+
+			var font = PInvoke.GetStockObject(GET_STOCK_OBJECT_FLAGS.DEFAULT_GUI_FONT);
+
+			void Control(string className, string text, WINDOW_STYLE style, int x, int y, int width, int height, int id)
+			{
+				HWND control;
+				fixed (char* classNamePtr = className)
+				fixed (char* textPtr = text)
+				{
+					control = PInvoke.CreateWindowEx(
+						default, classNamePtr, textPtr, style | WINDOW_STYLE.WS_CHILD | WINDOW_STYLE.WS_VISIBLE,
+						x, y, width, height, dialog, new HMENU(unchecked((void*)(nint)id)), instance, null);
+				}
+
+				_ = PInvoke.SendMessage(control, PInvoke.WM_SETFONT, new WPARAM(unchecked((nuint)font.Value)), new LPARAM(1));
+			}
+
+			Control("STATIC", "映像品質", default, 20, 20, 120, 24, -1);
+			Control("COMBOBOX", "", (WINDOW_STYLE)CBS_DROPDOWNLIST | WINDOW_STYLE.WS_VSCROLL | WINDOW_STYLE.WS_TABSTOP, 160, 16, 240, 200, VideoQualityComboId);
+			Control("STATIC", "音声品質", default, 20, 64, 120, 24, -1);
+			Control("COMBOBOX", "", (WINDOW_STYLE)CBS_DROPDOWNLIST | WINDOW_STYLE.WS_VSCROLL | WINDOW_STYLE.WS_TABSTOP, 160, 60, 240, 200, AudioQualityComboId);
+			Control("BUTTON", "ハードウェアアクセラレーション", (WINDOW_STYLE)BS_AUTOCHECKBOX | WINDOW_STYLE.WS_TABSTOP, 20, 108, 360, 24, HardwareAccelerationCheckId);
+			Control("BUTTON", "OK", (WINDOW_STYLE)BS_DEFPUSHBUTTON | WINDOW_STYLE.WS_TABSTOP, 180, 168, 100, 28, 1);
+			Control("BUTTON", "キャンセル", WINDOW_STYLE.WS_TABSTOP, 300, 168, 100, 28, 2);
+
+			AddComboItems(dialog, VideoQualityComboId, VideoQualityNames, VideoQualities, VideoQuality);
+			AddComboItems(dialog, AudioQualityComboId, AudioQualityNames, AudioQualities, AudioQuality);
+			_ = PInvoke.SendMessage(PInvoke.GetDlgItem(dialog, HardwareAccelerationCheckId), PInvoke.BM_SETCHECK, new WPARAM((nuint)(IsHardwareAccelerationEnabled ? 1 : 0)), default);
+
+			_ = PInvoke.EnableWindow(parent, false);
+			try
+			{
+				while (PInvoke.IsWindow(dialog) && PInvoke.GetMessage(out var message, default, 0, 0))
+				{
+					if (!PInvoke.IsDialogMessage(dialog, in message))
+					{
+						_ = PInvoke.TranslateMessage(in message);
+						_ = PInvoke.DispatchMessage(in message);
+					}
+				}
+			}
+			finally
+			{
+				_ = PInvoke.EnableWindow(parent, true);
+			}
+
+			return true;
+		}
+	#pragma warning disable CA1031 // Do not catch general exception types
+		catch (Exception ex)
+	#pragma warning restore CA1031 // Do not catch general exception types
+		{
+			Output.Logger?.Error(ex.ToString());
+			return false;
+		}
+	}
+}
