@@ -7,6 +7,11 @@ using Windows.Media.MediaProperties;
 using Windows.Media.Transcoding;
 using Windows.Storage;
 using Windows.Storage.Streams;
+using Windows.Win32;
+using Windows.Win32.Foundation;
+using Windows.Win32.Graphics.Gdi;
+using Windows.Win32.System.WinRT;
+using Windows.Win32.UI.WindowsAndMessaging;
 
 namespace WinRTOutput;
 
@@ -182,19 +187,6 @@ internal sealed class MediaStreamSourceCallbacks(Output.OutputInfo outputInfo, L
 	}
 }
 
-// WinRT apartment initialization for the dedicated worker thread.
-// RO_INIT_MULTITHREADED = 1. S_OK (0) and S_FALSE (1, already initialized
-// for MTA) are both success; only pair RoUninitialize with a success.
-internal static partial class UnsafeNativeMethods
-{
-	[LibraryImport("combase.dll")]
-	[DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-	internal static partial int RoInitialize(int initType);
-	[LibraryImport("combase.dll")]
-	[DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-	internal static partial void RoUninitialize();
-}
-
 static partial class Output
 {
 	[StructLayout(LayoutKind.Sequential, CharSet = CharSet.Auto)]
@@ -257,12 +249,12 @@ static partial class Output
 			Exception? failure = null;
 			var thread = new Thread(() =>
 			{
-				var hr = UnsafeNativeMethods.RoInitialize(1);
+				var hr = PInvoke.RoInitialize(RO_INIT_TYPE.RO_INIT_MULTITHREADED);
 				try
 				{
-					if (hr < 0)
+					if (hr.Value < 0)
 					{
-						throw new InvalidOperationException($"RoInitialize failed: 0x{hr:X8}");
+						throw new InvalidOperationException($"RoInitialize failed: 0x{hr.Value:X8}");
 					}
 
 					result = OutputFileAsync(outputInfo, destination).GetAwaiter().GetResult();
@@ -275,9 +267,9 @@ static partial class Output
 				}
 				finally
 				{
-					if (hr >= 0)
+					if (hr.Value >= 0)
 					{
-						UnsafeNativeMethods.RoUninitialize();
+						PInvoke.RoUninitialize();
 					}
 				}
 			});
@@ -519,113 +511,25 @@ static partial class Output
 	private const int AudioQualityComboId = 1002;
 	private const int HardwareAccelerationCheckId = 1003;
 
-	[LibraryImport("user32.dll")]
-	[DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-	private static partial nint GetDlgItem(nint dialog, int id);
-
-	[LibraryImport("user32.dll", EntryPoint = "SendMessageW")]
-	[DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-	private static partial nint SendMessage(nint window, uint message, nint wParam, nint lParam);
-
-	[StructLayout(LayoutKind.Sequential)]
-	private struct WindowClassEx
+	private static unsafe void AddComboItems<T>(HWND dialog, int id, string[] names, T[] values, T selected) where T : struct, Enum
 	{
-		internal uint Size;
-		internal uint Style;
-		internal nint WindowProc;
-		internal int ClassExtra;
-		internal int WindowExtra;
-		internal nint Instance;
-		internal nint Icon;
-		internal nint Cursor;
-		internal nint Background;
-		internal nint MenuName;
-		internal nint ClassName;
-		internal nint IconSmall;
-	}
-
-	[StructLayout(LayoutKind.Sequential)]
-	private struct Message
-	{
-		internal nint Window;
-		internal uint Id;
-		internal nint WParam;
-		internal nint LParam;
-		internal uint Time;
-		internal int PointX;
-		internal int PointY;
-		internal uint Private;
-	}
-
-	[LibraryImport("user32.dll", EntryPoint = "RegisterClassExW", SetLastError = true)]
-	[DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-	private static partial ushort RegisterClassEx(in WindowClassEx windowClass);
-
-	[LibraryImport("user32.dll", EntryPoint = "CreateWindowExW", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
-	[DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-	private static partial nint CreateWindowEx(uint exStyle, string className, string? windowName, uint style, int x, int y, int width, int height, nint parent, nint menu, nint instance, nint param);
-
-	[LibraryImport("user32.dll", EntryPoint = "DefWindowProcW")]
-	[DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-	private static partial nint DefWindowProc(nint window, uint message, nint wParam, nint lParam);
-
-	[LibraryImport("user32.dll")]
-	[DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-	private static partial int DestroyWindow(nint window);
-
-	[LibraryImport("user32.dll")]
-	[DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-	private static partial int EnableWindow(nint window, int enable);
-
-	[LibraryImport("user32.dll")]
-	[DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-	private static partial int IsWindow(nint window);
-
-	[LibraryImport("user32.dll", EntryPoint = "GetMessageW")]
-	[DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-	private static partial int GetMessage(out Message message, nint window, uint min, uint max);
-
-	[LibraryImport("user32.dll")]
-	[DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-	private static partial int TranslateMessage(in Message message);
-
-	[LibraryImport("user32.dll", EntryPoint = "DispatchMessageW")]
-	[DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-	private static partial nint DispatchMessage(in Message message);
-
-	[LibraryImport("user32.dll", EntryPoint = "IsDialogMessageW")]
-	[DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-	private static partial int IsDialogMessage(nint dialog, in Message message);
-
-	[LibraryImport("user32.dll", EntryPoint = "LoadCursorW")]
-	[DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-	private static partial nint LoadCursor(nint instance, nint cursorName);
-
-	[LibraryImport("gdi32.dll")]
-	[DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-	private static partial nint GetStockObject(int objectId);
-
-	private static unsafe void AddComboItems<T>(nint dialog, int id, string[] names, T[] values, T selected) where T : struct, Enum
-	{
-		const uint CB_ADDSTRING = 0x0143;
-		const uint CB_SETCURSEL = 0x014E;
-		var combo = GetDlgItem(dialog, id);
+		var combo = PInvoke.GetDlgItem(dialog, id);
 		for (var i = 0; i < values.Length; ++i)
 		{
 			fixed (char* name = names[i])
 			{
-				_ = SendMessage(combo, CB_ADDSTRING, 0, (nint)name);
+				_ = PInvoke.SendMessage(combo, PInvoke.CB_ADDSTRING, default, new LPARAM((nint)name));
 			}
 
 			if (values[i].Equals(selected))
 			{
-				_ = SendMessage(combo, CB_SETCURSEL, i, 0);
+				_ = PInvoke.SendMessage(combo, PInvoke.CB_SETCURSEL, new WPARAM((nuint)i), default);
 			}
 		}
 	}
 
 	[UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
-	private static nint ConfigurationWindowProc(nint window, uint message, nint wParam, nint lParam)
+	private static LRESULT ConfigurationWindowProc(HWND window, uint message, WPARAM wParam, LPARAM lParam)
 	{
 		try
 		{
@@ -637,52 +541,48 @@ static partial class Output
 		{
 			// Never let an exception cross into user32.
 			Logger?.Err(ex.ToString());
-			_ = DestroyWindow(window);
-			return 0;
+			_ = PInvoke.DestroyWindow(window);
+			return default;
 		}
 	}
 
-	private static nint ConfigurationWindowProcCore(nint window, uint message, nint wParam, nint lParam)
+	private static LRESULT ConfigurationWindowProcCore(HWND window, uint message, WPARAM wParam, LPARAM lParam)
 	{
-		const uint WM_COMMAND = 0x0111;
-		const uint WM_CLOSE = 0x0010;
-		const uint CB_GETCURSEL = 0x0147;
-		const uint BM_GETCHECK = 0x00F0;
 		const int IDOK = 1;
 		const int IDCANCEL = 2;
 
 		switch (message)
 		{
-			case WM_COMMAND:
-				switch ((int)(wParam & 0xFFFF))
+			case PInvoke.WM_COMMAND:
+				switch ((int)(wParam.Value & 0xFFFF))
 				{
 					case IDOK:
-						var videoIndex = (int)SendMessage(GetDlgItem(window, VideoQualityComboId), CB_GETCURSEL, 0, 0);
+						var videoIndex = (int)PInvoke.SendMessage(PInvoke.GetDlgItem(window, VideoQualityComboId), PInvoke.CB_GETCURSEL, default, default).Value;
 						if (videoIndex >= 0 && videoIndex < VideoQualities.Length)
 						{
 							VideoQuality = VideoQualities[videoIndex];
 						}
 
-						var audioIndex = (int)SendMessage(GetDlgItem(window, AudioQualityComboId), CB_GETCURSEL, 0, 0);
+						var audioIndex = (int)PInvoke.SendMessage(PInvoke.GetDlgItem(window, AudioQualityComboId), PInvoke.CB_GETCURSEL, default, default).Value;
 						if (audioIndex >= 0 && audioIndex < AudioQualities.Length)
 						{
 							AudioQuality = AudioQualities[audioIndex];
 						}
 
-						HardwareAcceleration = SendMessage(GetDlgItem(window, HardwareAccelerationCheckId), BM_GETCHECK, 0, 0) != 0;
-						_ = DestroyWindow(window);
-						return 0;
+						HardwareAcceleration = PInvoke.SendMessage(PInvoke.GetDlgItem(window, HardwareAccelerationCheckId), PInvoke.BM_GETCHECK, default, default).Value != 0;
+						_ = PInvoke.DestroyWindow(window);
+						return default;
 					case IDCANCEL:
-						_ = DestroyWindow(window);
-						return 0;
+						_ = PInvoke.DestroyWindow(window);
+						return default;
 					default:
-						return DefWindowProc(window, message, wParam, lParam);
+						return PInvoke.DefWindowProc(window, message, wParam, lParam);
 				}
-			case WM_CLOSE:
-				_ = DestroyWindow(window);
-				return 0;
+			case PInvoke.WM_CLOSE:
+				_ = PInvoke.DestroyWindow(window);
+				return default;
 			default:
-				return DefWindowProc(window, message, wParam, lParam);
+				return PInvoke.DefWindowProc(window, message, wParam, lParam);
 		}
 	}
 
@@ -694,41 +594,32 @@ static partial class Output
 	[UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
 	private static unsafe bool OpenOutputConfiguration(nint hwnd, nint dllHinst)
 	{
-		const uint WS_POPUP = 0x80000000;
-		const uint WS_VISIBLE = 0x10000000;
-		const uint WS_CAPTION = 0x00C00000;
-		const uint WS_SYSMENU = 0x00080000;
-		const uint WS_CHILD = 0x40000000;
-		const uint WS_TABSTOP = 0x00010000;
-		const uint WS_VSCROLL = 0x00200000;
-		const uint WS_EX_DLGMODALFRAME = 0x00000001;
 		const uint CBS_DROPDOWNLIST = 0x00000003;
 		const uint BS_AUTOCHECKBOX = 0x00000003;
 		const uint BS_DEFPUSHBUTTON = 0x00000001;
-		const uint WM_SETFONT = 0x0030;
-		const uint BM_SETCHECK = 0x00F1;
 		const int CW_USEDEFAULT = unchecked((int)0x80000000);
-		const int DEFAULT_GUI_FONT = 17;
-		const int COLOR_WINDOW = 5;
 
 		try
 		{
+			var parent = new HWND((void*)hwnd);
+			var instance = new HINSTANCE((void*)dllHinst);
+
 			if (!ConfigurationClassRegistered)
 			{
 				fixed (char* className = "WinRTOutputConfiguration")
 				{
-					var windowClass = new WindowClassEx
+					var windowClass = new WNDCLASSEXW
 					{
-						Size = (uint)sizeof(WindowClassEx),
-						WindowProc = (nint)(delegate* unmanaged[Stdcall]<nint, uint, nint, nint, nint>)&ConfigurationWindowProc,
-						Instance = dllHinst,
-						Cursor = LoadCursor(0, 32512), // IDC_ARROW
-						Background = COLOR_WINDOW + 1,
-						ClassName = (nint)className,
+						cbSize = (uint)sizeof(WNDCLASSEXW),
+						lpfnWndProc = &ConfigurationWindowProc,
+						hInstance = instance,
+						hCursor = PInvoke.LoadCursor(default, PInvoke.IDC_ARROW),
+						hbrBackground = new HBRUSH((void*)((int)SYS_COLOR_INDEX.COLOR_WINDOW + 1)),
+						lpszClassName = className,
 					};
-					if (RegisterClassEx(in windowClass) == 0)
+					if (PInvoke.RegisterClassEx(in windowClass) == 0)
 					{
-						Logger?.Err($"RegisterClassEx failed: {Marshal.GetLastPInvokeError()}");
+						Logger?.Err($"RegisterClassEx failed: {Marshal.GetLastWin32Error()}");
 						return false;
 					}
 				}
@@ -736,53 +627,65 @@ static partial class Output
 				ConfigurationClassRegistered = true;
 			}
 
-			var dialog = CreateWindowEx(
-				WS_EX_DLGMODALFRAME, "WinRTOutputConfiguration", "WinRTOutput 設定",
-				WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
-				CW_USEDEFAULT, CW_USEDEFAULT, 460, 240, hwnd, 0, dllHinst, 0);
-			if (dialog == 0)
+			HWND dialog;
+			fixed (char* className = "WinRTOutputConfiguration")
+			fixed (char* title = "WinRTOutput 設定")
 			{
-				Logger?.Err($"CreateWindowEx failed: {Marshal.GetLastPInvokeError()}");
+				dialog = PInvoke.CreateWindowEx(
+					WINDOW_EX_STYLE.WS_EX_DLGMODALFRAME, className, title,
+					WINDOW_STYLE.WS_POPUP | WINDOW_STYLE.WS_CAPTION | WINDOW_STYLE.WS_SYSMENU | WINDOW_STYLE.WS_VISIBLE,
+					CW_USEDEFAULT, CW_USEDEFAULT, 460, 240, parent, default, instance, null);
+			}
+
+			if (dialog.IsNull)
+			{
+				Logger?.Err($"CreateWindowEx failed: {Marshal.GetLastWin32Error()}");
 				return false;
 			}
 
-			var font = GetStockObject(DEFAULT_GUI_FONT);
+			var font = PInvoke.GetStockObject(GET_STOCK_OBJECT_FLAGS.DEFAULT_GUI_FONT);
 
-			void Control(string className, string text, uint style, int x, int y, int width, int height, int id)
+			void Control(string className, string text, WINDOW_STYLE style, int x, int y, int width, int height, int id)
 			{
-				var control = CreateWindowEx(
-					0, className, text, style | WS_CHILD | WS_VISIBLE,
-					x, y, width, height, dialog, id, dllHinst, 0);
-				_ = SendMessage(control, WM_SETFONT, font, 1);
+				HWND control;
+				fixed (char* classNamePtr = className)
+				fixed (char* textPtr = text)
+				{
+					control = PInvoke.CreateWindowEx(
+						default, classNamePtr, textPtr, style | WINDOW_STYLE.WS_CHILD | WINDOW_STYLE.WS_VISIBLE,
+						x, y, width, height, dialog, new HMENU(unchecked((void*)(nint)id)), instance, null);
+				}
+
+				_ = PInvoke.SendMessage(control, PInvoke.WM_SETFONT, new WPARAM(unchecked((nuint)font.Value)), new LPARAM(1));
 			}
 
-			Control("STATIC", "映像品質", 0, 20, 20, 120, 24, -1);
-			Control("COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 160, 16, 240, 200, VideoQualityComboId);
-			Control("STATIC", "音声品質", 0, 20, 64, 120, 24, -1);
-			Control("COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 160, 60, 240, 200, AudioQualityComboId);
-			Control("BUTTON", "ハードウェアアクセラレーション", BS_AUTOCHECKBOX | WS_TABSTOP, 20, 108, 360, 24, HardwareAccelerationCheckId);
-			Control("BUTTON", "OK", BS_DEFPUSHBUTTON | WS_TABSTOP, 180, 168, 100, 28, 1);
-			Control("BUTTON", "キャンセル", WS_TABSTOP, 300, 168, 100, 28, 2);
+			Control("STATIC", "映像品質", default, 20, 20, 120, 24, -1);
+			Control("COMBOBOX", "", (WINDOW_STYLE)CBS_DROPDOWNLIST | WINDOW_STYLE.WS_VSCROLL | WINDOW_STYLE.WS_TABSTOP, 160, 16, 240, 200, VideoQualityComboId);
+			Control("STATIC", "音声品質", default, 20, 64, 120, 24, -1);
+			Control("COMBOBOX", "", (WINDOW_STYLE)CBS_DROPDOWNLIST | WINDOW_STYLE.WS_VSCROLL | WINDOW_STYLE.WS_TABSTOP, 160, 60, 240, 200, AudioQualityComboId);
+			Control("BUTTON", "ハードウェアアクセラレーション", (WINDOW_STYLE)BS_AUTOCHECKBOX | WINDOW_STYLE.WS_TABSTOP, 20, 108, 360, 24, HardwareAccelerationCheckId);
+			Control("BUTTON", "OK", (WINDOW_STYLE)BS_DEFPUSHBUTTON | WINDOW_STYLE.WS_TABSTOP, 180, 168, 100, 28, 1);
+			Control("BUTTON", "キャンセル", WINDOW_STYLE.WS_TABSTOP, 300, 168, 100, 28, 2);
 
 			AddComboItems(dialog, VideoQualityComboId, VideoQualityNames, VideoQualities, VideoQuality);
 			AddComboItems(dialog, AudioQualityComboId, AudioQualityNames, AudioQualities, AudioQuality);
-			_ = SendMessage(GetDlgItem(dialog, HardwareAccelerationCheckId), BM_SETCHECK, HardwareAcceleration ? 1 : 0, 0);
+			_ = PInvoke.SendMessage(PInvoke.GetDlgItem(dialog, HardwareAccelerationCheckId), PInvoke.BM_SETCHECK, new WPARAM((nuint)(HardwareAcceleration ? 1 : 0)), default);
 
-			_ = EnableWindow(hwnd, 0);
+			_ = PInvoke.EnableWindow(parent, false);
 			try
 			{
-				while (IsWindow(dialog) != 0 && GetMessage(out var message, 0, 0, 0) > 0)
+				while (PInvoke.IsWindow(dialog) && PInvoke.GetMessage(out var message, default, 0, 0))
 				{
-					if (IsDialogMessage(dialog, in message) == 0)
+					if (!PInvoke.IsDialogMessage(dialog, in message))
 					{
-						_ = TranslateMessage(in message);
-						_ = DispatchMessage(in message);
+						_ = PInvoke.TranslateMessage(in message);
+						_ = PInvoke.DispatchMessage(in message);
 					}
 				}
 			}
 			finally
 			{
-				_ = EnableWindow(hwnd, 1);
+				_ = PInvoke.EnableWindow(parent, true);
 			}
 
 			return true;
