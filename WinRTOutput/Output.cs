@@ -306,15 +306,20 @@ static partial class Output
 		var inputAudioEncodingProperties = AudioEncodingProperties.CreatePcm((uint)outputInfo.audioRate, (uint)outputInfo.audioChannelCount, 16);
 		var inputAudioStreamDescriptor = new AudioStreamDescriptor(inputAudioEncodingProperties);
 
+		var (mediaEncodingProfile, formatName) = CreateProfile(destination);
+		Logger?.LogInfo($"Output format is {formatName}.");
+
 		Logger?.LogInfo("Preparing media stream...");
-		var mediaStreamSource = new MediaStreamSource(inputVideoStreamDescriptor, inputAudioStreamDescriptor);
+		// Audio-only profiles (M4A, MP3, ...) must not be given a video
+		// stream: the transcoder rejects the combination instead of
+		// dropping the video. Their Video property is null.
+		var mediaStreamSource = mediaEncodingProfile.Video is null
+			? new MediaStreamSource(inputAudioStreamDescriptor)
+			: new MediaStreamSource(inputVideoStreamDescriptor, inputAudioStreamDescriptor);
 
 		var callbacks = new MediaStreamSourceCallbacks(outputInfo, Logger);
 		mediaStreamSource.Starting += callbacks.Starting;
 		mediaStreamSource.SampleRequested += callbacks.SampleRequested;
-
-		Logger?.LogInfo("Output format is MP4.");
-		var mediaEncodingProfile = MediaEncodingProfile.CreateMp4(VideoEncodingQuality.HD1080p);
 
 		Logger?.LogInfo("Preparing media transcoder...");
 		var mediaTranscoder = new MediaTranscoder
@@ -364,6 +369,25 @@ static partial class Output
 		Logger?.LogInfo("Done.");
 		return true;
 	}
+
+	// One profile per extension. CreateHevc, CreateAv1, and CreateVp9
+	// are codec profiles in an MP4 container, so no extension selects
+	// them unambiguously; CreateAlac shares .m4a with CreateM4a. Those
+	// four are left out rather than guessed from the file name.
+	private static (MediaEncodingProfile Profile, string Name) CreateProfile(string destination) =>
+		Path.GetExtension(destination).ToUpperInvariant() switch
+		{
+			".MP4" => (MediaEncodingProfile.CreateMp4(VideoEncodingQuality.HD1080p), "MP4"),
+			".WMV" => (MediaEncodingProfile.CreateWmv(VideoEncodingQuality.HD1080p), "WMV"),
+			".AVI" => (MediaEncodingProfile.CreateAvi(VideoEncodingQuality.HD1080p), "AVI"),
+			".M4A" => (MediaEncodingProfile.CreateM4a(AudioEncodingQuality.High), "M4A"),
+			".MP3" => (MediaEncodingProfile.CreateMp3(AudioEncodingQuality.High), "MP3"),
+			".WMA" => (MediaEncodingProfile.CreateWma(AudioEncodingQuality.High), "WMA"),
+			".WAV" => (MediaEncodingProfile.CreateWav(AudioEncodingQuality.High), "WAV"),
+			".FLAC" => (MediaEncodingProfile.CreateFlac(AudioEncodingQuality.High), "FLAC"),
+			var extension => throw new InvalidOperationException($"Unsupported output extension: {extension}"),
+		};
+
 	[UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
 	private static bool OpenOutputConfiguration(nint hwnd, nint dllHinst) => true;
 
@@ -408,7 +432,7 @@ static partial class Output
 			PluginTable = (OutputPluginTable*)NativeMemory.AllocZeroed(1, (nuint)sizeof(OutputPluginTable));
 			PluginTable->flags = (1 << 0) | (1 << 1);
 			PluginTable->pluginName = StringPointer.DangerousAllocateStringPointer("WinRTOutput");
-			PluginTable->fileFilters = StringPointer.DangerousAllocateStringPointer("MP4 (*.mp4)\0*.mp4\0");
+			PluginTable->fileFilters = StringPointer.DangerousAllocateStringPointer("MP4 (*.mp4)\0*.mp4\0WMV (*.wmv)\0*.wmv\0AVI (*.avi)\0*.avi\0M4A (*.m4a)\0*.m4a\0MP3 (*.mp3)\0*.mp3\0WMA (*.wma)\0*.wma\0WAV (*.wav)\0*.wav\0FLAC (*.flac)\0*.flac\0");
 			PluginTable->pluginDescription = StringPointer.DangerousAllocateStringPointer("WinRTOutput");
 			PluginTable->Output = &OutputFile;
 			PluginTable->OpenOutputConfiguration = &OpenOutputConfiguration;
