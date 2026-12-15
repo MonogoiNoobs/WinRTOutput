@@ -210,10 +210,14 @@ static partial class Output
 	private static (MediaEncodingProfile Profile, string Name) CreateProfile(string destination) =>
 		Path.GetExtension(destination).ToUpperInvariant() switch
 		{
-			".MP4" => (MediaEncodingProfile.CreateMp4(OutputConfiguration.VideoQuality), "MP4"),
+			".MP4" => OutputConfiguration.Mp4Codec == Mp4VideoCodec.Hevc
+				? (MediaEncodingProfile.CreateHevc(OutputConfiguration.VideoQuality), "MP4 (HEVC)")
+				: (MediaEncodingProfile.CreateMp4(OutputConfiguration.VideoQuality), "MP4 (H.264)"),
 			".WMV" => (MediaEncodingProfile.CreateWmv(OutputConfiguration.VideoQuality), "WMV"),
 			".AVI" => (MediaEncodingProfile.CreateAvi(OutputConfiguration.VideoQuality), "AVI"),
-			".M4A" => (MediaEncodingProfile.CreateM4a(OutputConfiguration.AudioQuality), "M4A"),
+			".M4A" => OutputConfiguration.M4aCodec == M4aAudioCodec.Alac
+				? (MediaEncodingProfile.CreateAlac(OutputConfiguration.AudioQuality), "M4A (ALAC)")
+				: (MediaEncodingProfile.CreateM4a(OutputConfiguration.AudioQuality), "M4A (AAC)"),
 			".MP3" => (MediaEncodingProfile.CreateMp3(OutputConfiguration.AudioQuality), "MP3"),
 			".WMA" => (MediaEncodingProfile.CreateWma(OutputConfiguration.AudioQuality), "WMA"),
 			".WAV" => (MediaEncodingProfile.CreateWav(OutputConfiguration.AudioQuality), "WAV"),

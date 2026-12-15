@@ -14,6 +14,7 @@ DispatchMessage
 IsDialogMessage
 LoadCursor
 GetStockObject
+GetSysColorBrush
 WM_COMMAND
 WM_CLOSE
 WM_SETFONT

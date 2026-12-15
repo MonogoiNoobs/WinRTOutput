@@ -8,6 +8,18 @@ using Windows.Win32.UI.WindowsAndMessaging;
 
 namespace WinRTOutput;
 
+internal enum Mp4VideoCodec
+{
+	H264,
+	Hevc,
+}
+
+internal enum M4aAudioCodec
+{
+	Aac,
+	Alac,
+}
+
 // Settings, their project-file persistence, and the configuration dialog.
 internal static class OutputConfiguration
 {
@@ -22,7 +34,7 @@ internal static class OutputConfiguration
 		}
 
 		ConfigurationText = StringPointer.DangerousAllocateStringPointer(
-			$"Video {VideoQuality}, Audio {AudioQuality}, Hardware acceleration {(IsHardwareAccelerationEnabled ? "on" : "off")}");
+			$"Video {VideoQuality}, Audio {AudioQuality}, MP4 {Mp4Codec}, M4A {M4aCodec}, Hardware acceleration {(IsHardwareAccelerationEnabled ? "on" : "off")}");
 		return ConfigurationText;
 	}
 
@@ -31,6 +43,8 @@ internal static class OutputConfiguration
 	internal static VideoEncodingQuality VideoQuality { get; private set; } = VideoEncodingQuality.HD1080p;
 	internal static AudioEncodingQuality AudioQuality { get; private set; } = AudioEncodingQuality.High;
 	internal static bool IsHardwareAccelerationEnabled { get; private set; } = true;
+	internal static Mp4VideoCodec Mp4Codec { get; private set; } = Mp4VideoCodec.H264;
+	internal static M4aAudioCodec M4aCodec { get; private set; } = M4aAudioCodec.Aac;
 
 	private static readonly VideoEncodingQuality[] VideoQualities =
 	[
@@ -56,6 +70,10 @@ internal static class OutputConfiguration
 		AudioEncodingQuality.Medium,
 		AudioEncodingQuality.Low,
 	];
+	private static readonly Mp4VideoCodec[] Mp4Codecs = [Mp4VideoCodec.H264, Mp4VideoCodec.Hevc];
+	private static readonly string[] Mp4CodecNames = ["H.264", "HEVC"];
+	private static readonly M4aAudioCodec[] M4aCodecs = [M4aAudioCodec.Aac, M4aAudioCodec.Alac];
+	private static readonly string[] M4aCodecNames = ["AAC", "ALAC"];
 
 	[StructLayout(LayoutKind.Sequential)]
 	private readonly unsafe struct ProjectFile
@@ -108,6 +126,8 @@ internal static class OutputConfiguration
 		VideoQuality = ParseQuality(GetProjectParam(projectFile, "WinRTOutput: Video quality"), VideoQualities, VideoQuality);
 		AudioQuality = ParseQuality(GetProjectParam(projectFile, "WinRTOutput: Audio quality"), AudioQualities, AudioQuality);
 		IsHardwareAccelerationEnabled = GetProjectParam(projectFile, "WinRTOutput: Hardware acceleration") != "0";
+		Mp4Codec = ParseQuality(GetProjectParam(projectFile, "WinRTOutput: MP4 video codec"), Mp4Codecs, Mp4Codec);
+		M4aCodec = ParseQuality(GetProjectParam(projectFile, "WinRTOutput: M4A audio codec"), M4aCodecs, M4aCodec);
 		return true;
 	}
 
@@ -118,12 +138,16 @@ internal static class OutputConfiguration
 		SetProjectParam(projectFile, "WinRTOutput: Video quality", ((int)VideoQuality).ToString(System.Globalization.CultureInfo.InvariantCulture));
 		SetProjectParam(projectFile, "WinRTOutput: Audio quality", ((int)AudioQuality).ToString(System.Globalization.CultureInfo.InvariantCulture));
 		SetProjectParam(projectFile, "WinRTOutput: Hardware acceleration", IsHardwareAccelerationEnabled ? "1" : "0");
+		SetProjectParam(projectFile, "WinRTOutput: MP4 video codec", ((int)Mp4Codec).ToString(System.Globalization.CultureInfo.InvariantCulture));
+		SetProjectParam(projectFile, "WinRTOutput: M4A audio codec", ((int)M4aCodec).ToString(System.Globalization.CultureInfo.InvariantCulture));
 		return true;
 	}
 
 	private const int VideoQualityComboId = 1001;
 	private const int AudioQualityComboId = 1002;
 	private const int HardwareAccelerationCheckId = 1003;
+	private const int Mp4CodecComboId = 1004;
+	private const int M4aCodecComboId = 1005;
 
 	private static unsafe void AddComboItems<T>(HWND dialog, int id, string[] names, T[] values, T selected) where T : struct, Enum
 	{
@@ -184,6 +208,18 @@ internal static class OutputConfiguration
 						}
 
 						IsHardwareAccelerationEnabled = PInvoke.SendMessage(PInvoke.GetDlgItem(window, HardwareAccelerationCheckId), PInvoke.BM_GETCHECK, default, default).Value != 0;
+
+						var mp4Index = (int)PInvoke.SendMessage(PInvoke.GetDlgItem(window, Mp4CodecComboId), PInvoke.CB_GETCURSEL, default, default).Value;
+						if (mp4Index >= 0 && mp4Index < Mp4Codecs.Length)
+						{
+							Mp4Codec = Mp4Codecs[mp4Index];
+						}
+
+						var m4aIndex = (int)PInvoke.SendMessage(PInvoke.GetDlgItem(window, M4aCodecComboId), PInvoke.CB_GETCURSEL, default, default).Value;
+						if (m4aIndex >= 0 && m4aIndex < M4aCodecs.Length)
+						{
+							M4aCodec = M4aCodecs[m4aIndex];
+						}
 						_ = PInvoke.DestroyWindow(window);
 						return default;
 					case IDCANCEL:
@@ -228,7 +264,7 @@ internal static class OutputConfiguration
 						lpfnWndProc = &ConfigurationWindowProc,
 						hInstance = instance,
 						hCursor = PInvoke.LoadCursor(default, PInvoke.IDC_ARROW),
-						hbrBackground = new HBRUSH((void*)((int)SYS_COLOR_INDEX.COLOR_WINDOW + 1)),
+						hbrBackground = PInvoke.GetSysColorBrush(SYS_COLOR_INDEX.COLOR_WINDOW),
 						lpszClassName = className,
 					};
 					if (PInvoke.RegisterClassEx(in windowClass) == 0)
@@ -248,7 +284,7 @@ internal static class OutputConfiguration
 				dialog = PInvoke.CreateWindowEx(
 					WINDOW_EX_STYLE.WS_EX_DLGMODALFRAME, className, title,
 					WINDOW_STYLE.WS_POPUP | WINDOW_STYLE.WS_CAPTION | WINDOW_STYLE.WS_SYSMENU | WINDOW_STYLE.WS_VISIBLE,
-					CW_USEDEFAULT, CW_USEDEFAULT, 460, 240, parent, default, instance, null);
+					CW_USEDEFAULT, CW_USEDEFAULT, 460, 340, parent, default, instance, null);
 			}
 
 			if (dialog.IsNull)
@@ -277,12 +313,18 @@ internal static class OutputConfiguration
 			Control("COMBOBOX", "", (WINDOW_STYLE)CBS_DROPDOWNLIST | WINDOW_STYLE.WS_VSCROLL | WINDOW_STYLE.WS_TABSTOP, 160, 16, 240, 200, VideoQualityComboId);
 			Control("STATIC", "音声品質", default, 20, 64, 120, 24, -1);
 			Control("COMBOBOX", "", (WINDOW_STYLE)CBS_DROPDOWNLIST | WINDOW_STYLE.WS_VSCROLL | WINDOW_STYLE.WS_TABSTOP, 160, 60, 240, 200, AudioQualityComboId);
-			Control("BUTTON", "ハードウェアアクセラレーション", (WINDOW_STYLE)BS_AUTOCHECKBOX | WINDOW_STYLE.WS_TABSTOP, 20, 108, 360, 24, HardwareAccelerationCheckId);
-			Control("BUTTON", "OK", (WINDOW_STYLE)BS_DEFPUSHBUTTON | WINDOW_STYLE.WS_TABSTOP, 180, 168, 100, 28, 1);
-			Control("BUTTON", "キャンセル", WINDOW_STYLE.WS_TABSTOP, 300, 168, 100, 28, 2);
+			Control("STATIC", "MP4映像", default, 20, 108, 120, 24, -1);
+			Control("COMBOBOX", "", (WINDOW_STYLE)CBS_DROPDOWNLIST | WINDOW_STYLE.WS_VSCROLL | WINDOW_STYLE.WS_TABSTOP, 160, 104, 240, 200, Mp4CodecComboId);
+			Control("STATIC", "M4A音声", default, 20, 152, 120, 24, -1);
+			Control("COMBOBOX", "", (WINDOW_STYLE)CBS_DROPDOWNLIST | WINDOW_STYLE.WS_VSCROLL | WINDOW_STYLE.WS_TABSTOP, 160, 148, 240, 200, M4aCodecComboId);
+			Control("BUTTON", "ハードウェアアクセラレーション", (WINDOW_STYLE)BS_AUTOCHECKBOX | WINDOW_STYLE.WS_TABSTOP, 20, 196, 360, 24, HardwareAccelerationCheckId);
+			Control("BUTTON", "OK", (WINDOW_STYLE)BS_DEFPUSHBUTTON | WINDOW_STYLE.WS_TABSTOP, 180, 256, 100, 28, 1);
+			Control("BUTTON", "キャンセル", WINDOW_STYLE.WS_TABSTOP, 300, 256, 100, 28, 2);
 
 			AddComboItems(dialog, VideoQualityComboId, VideoQualityNames, VideoQualities, VideoQuality);
 			AddComboItems(dialog, AudioQualityComboId, AudioQualityNames, AudioQualities, AudioQuality);
+			AddComboItems(dialog, Mp4CodecComboId, Mp4CodecNames, Mp4Codecs, Mp4Codec);
+			AddComboItems(dialog, M4aCodecComboId, M4aCodecNames, M4aCodecs, M4aCodec);
 			_ = PInvoke.SendMessage(PInvoke.GetDlgItem(dialog, HardwareAccelerationCheckId), PInvoke.BM_SETCHECK, new WPARAM((nuint)(IsHardwareAccelerationEnabled ? 1 : 0)), default);
 
 			_ = PInvoke.EnableWindow(parent, false);
