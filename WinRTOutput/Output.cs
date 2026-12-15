@@ -17,19 +17,19 @@ namespace WinRTOutput;
 
 internal sealed unsafe class StringPointer : SafeHandleZeroOrMinusOneIsInvalid
 {
-	internal static nint DangerousAllocateStringPointer(in string str)
+	internal static nint DangerousAllocateStringPointer(in string text)
 	{
-		var result = (nint)NativeMemory.AlignedAlloc((nuint)(sizeof(char) * (str.Length + 1)), 32);
-		fixed (char* source = str)
+		var result = (nint)NativeMemory.AlignedAlloc((nuint)(sizeof(char) * (text.Length + 1)), 32);
+		fixed (char* source = text)
 		{
-			NativeMemory.Copy(source, (char*)result, (nuint)str.Length * sizeof(char));
+			NativeMemory.Copy(source, (char*)result, (nuint)text.Length * sizeof(char));
 		}
 
-		((char*)result)[str.Length] = '\0';
+		((char*)result)[text.Length] = '\0';
 		return result;
 	}
-	internal static void DangerousFreeStringPointer(in nint ptr) => NativeMemory.AlignedFree((void*)ptr);
-	internal StringPointer(in string str) : base(true) => handle = DangerousAllocateStringPointer(in str);
+	internal static void DangerousFreeStringPointer(in nint pointer) => NativeMemory.AlignedFree((void*)pointer);
+	internal StringPointer(in string text) : base(true) => handle = DangerousAllocateStringPointer(in text);
 	protected override bool ReleaseHandle()
 	{
 		DangerousFreeStringPointer(handle);
@@ -37,43 +37,43 @@ internal sealed unsafe class StringPointer : SafeHandleZeroOrMinusOneIsInvalid
 	}
 }
 
-internal sealed unsafe class Logging(in nint ptr)
+internal sealed unsafe class Logging(in nint pointer)
 {
 	[StructLayout(LayoutKind.Sequential, CharSet = CharSet.Auto)]
 	private readonly ref struct Logger
 	{
 		internal readonly delegate* unmanaged[Stdcall]<Logger*, nint, void> Log;
-		internal readonly delegate* unmanaged[Stdcall]<Logger*, nint, void> LogInfo;
+		internal readonly delegate* unmanaged[Stdcall]<Logger*, nint, void> Info;
 		internal readonly delegate* unmanaged[Stdcall]<Logger*, nint, void> Warn;
-		internal readonly delegate* unmanaged[Stdcall]<Logger*, nint, void> Err;
-		internal readonly delegate* unmanaged[Stdcall]<Logger*, nint, void> VerboseLog;
+		internal readonly delegate* unmanaged[Stdcall]<Logger*, nint, void> Error;
+		internal readonly delegate* unmanaged[Stdcall]<Logger*, nint, void> Verbose;
 	}
-	private Logger* LoggerPtr { get; } = (Logger*)ptr;
+	private Logger* LoggerPtr { get; } = (Logger*)pointer;
 
 	internal void Log(in string message)
 	{
 		using var messagePtr = new StringPointer(message);
 		LoggerPtr->Log(LoggerPtr, messagePtr.DangerousGetHandle());
 	}
-	internal void LogInfo(in string message)
+	internal void Info(in string message)
 	{
 		using var messagePtr = new StringPointer(message);
-		LoggerPtr->LogInfo(LoggerPtr, messagePtr.DangerousGetHandle());
+		LoggerPtr->Info(LoggerPtr, messagePtr.DangerousGetHandle());
 	}
 	internal void Warn(in string message)
 	{
 		using var messagePtr = new StringPointer(message);
 		LoggerPtr->Warn(LoggerPtr, messagePtr.DangerousGetHandle());
 	}
-	internal void Err(in string message)
+	internal void Error(in string message)
 	{
 		using var messagePtr = new StringPointer(message);
-		LoggerPtr->Err(LoggerPtr, messagePtr.DangerousGetHandle());
+		LoggerPtr->Error(LoggerPtr, messagePtr.DangerousGetHandle());
 	}
-	internal void VerboseLog(in string message)
+	internal void Verbose(in string message)
 	{
 		using var messagePtr = new StringPointer(message);
-		LoggerPtr->VerboseLog(LoggerPtr, messagePtr.DangerousGetHandle());
+		LoggerPtr->Verbose(LoggerPtr, messagePtr.DangerousGetHandle());
 	}
 }
 
@@ -81,10 +81,10 @@ internal sealed class MediaStreamSourceCallbacks(Output.OutputInfo outputInfo, L
 {
 	private int CurrentVideoFrameIndex { get; set; }
 	private int CurrentAudioSampleIndex { get; set; }
-	internal bool Aborted { get; private set; }
+	internal bool IsAborted { get; private set; }
 	internal void Starting(MediaStreamSource _, MediaStreamSourceStartingEventArgs args)
 	{
-		logger?.LogInfo("MSS starting...");
+		logger?.Info("MSS starting...");
 		args.Request.SetActualStartPosition(TimeSpan.Zero);
 	}
 	internal unsafe void SampleRequested(MediaStreamSource _, MediaStreamSourceSampleRequestedEventArgs args)
@@ -96,7 +96,7 @@ internal sealed class MediaStreamSourceCallbacks(Output.OutputInfo outputInfo, L
 		// successful, merely shorter, output.
 		if (outputInfo.IsAborted())
 		{
-			Aborted = true;
+			IsAborted = true;
 			request.Sample = null;
 			return;
 		}
@@ -104,13 +104,13 @@ internal sealed class MediaStreamSourceCallbacks(Output.OutputInfo outputInfo, L
 		switch (request.StreamDescriptor)
 		{
 			case VideoStreamDescriptor:
-				if (CurrentVideoFrameIndex >= outputInfo.frameCount)
+				if (CurrentVideoFrameIndex >= outputInfo.FrameCount)
 				{
 					request.Sample = null;
 					return;
 				}
 
-				outputInfo.SetEstimatedTimeOfCompletion(CurrentVideoFrameIndex, outputInfo.frameCount);
+				outputInfo.SetEstimatedTimeOfCompletion(CurrentVideoFrameIndex, outputInfo.FrameCount);
 				// func_get_video(frame, format). format 'YUY2' = 0x32595559.
 				var videoFramePixels = (byte*)outputInfo.GetVideoFramePixels(CurrentVideoFrameIndex, 0x32595559u);
 				if (videoFramePixels is null)
@@ -119,7 +119,7 @@ internal sealed class MediaStreamSourceCallbacks(Output.OutputInfo outputInfo, L
 					return;
 				}
 
-				var videoFrameBuffer = new Windows.Storage.Streams.Buffer((uint)(outputInfo.width * outputInfo.height * 2));
+				var videoFrameBuffer = new Windows.Storage.Streams.Buffer((uint)(outputInfo.Width * outputInfo.Height * 2));
 				// Buffer.Length starts at 0, not Capacity. Without this the
 				// copy below copies nothing and every sample is empty.
 				videoFrameBuffer.Length = videoFrameBuffer.Capacity;
@@ -130,9 +130,9 @@ internal sealed class MediaStreamSourceCallbacks(Output.OutputInfo outputInfo, L
 				var videoSample = MediaStreamSample.CreateFromBuffer
 				(
 					videoFrameBuffer,
-					TimeSpan.FromSeconds((double)outputInfo.scale / outputInfo.rate * CurrentVideoFrameIndex)
+					TimeSpan.FromSeconds((double)outputInfo.Scale / outputInfo.Rate * CurrentVideoFrameIndex)
 				);
-				videoSample.Duration = TimeSpan.FromSeconds((double)outputInfo.scale / outputInfo.rate);
+				videoSample.Duration = TimeSpan.FromSeconds((double)outputInfo.Scale / outputInfo.Rate);
 				request.Sample = videoSample;
 				++CurrentVideoFrameIndex;
 				return;
@@ -142,8 +142,8 @@ internal sealed class MediaStreamSourceCallbacks(Output.OutputInfo outputInfo, L
 				// format 1 = WAVE_FORMAT_PCM (PCM 16bit). Ask for at most one second.
 				var requestedSampleCount = Math.Min
 				(
-					outputInfo.audioRate,
-					outputInfo.audioSamplingCount - CurrentAudioSampleIndex
+					outputInfo.AudioRate,
+					outputInfo.AudioSamplingCount - CurrentAudioSampleIndex
 				);
 				if (requestedSampleCount <= 0)
 				{
@@ -164,7 +164,7 @@ internal sealed class MediaStreamSourceCallbacks(Output.OutputInfo outputInfo, L
 					return;
 				}
 
-				var audioSampleBuffer = new Windows.Storage.Streams.Buffer((uint)(actualSampleCount * outputInfo.audioChannelCount * 2));
+				var audioSampleBuffer = new Windows.Storage.Streams.Buffer((uint)(actualSampleCount * outputInfo.AudioChannelCount * 2));
 				audioSampleBuffer.Length = audioSampleBuffer.Capacity;
 
 				new ReadOnlySpan<byte>(audioSampleData, (int)audioSampleBuffer.Length)
@@ -174,9 +174,9 @@ internal sealed class MediaStreamSourceCallbacks(Output.OutputInfo outputInfo, L
 				var audioSample = MediaStreamSample.CreateFromBuffer
 				(
 					audioSampleBuffer,
-					TimeSpan.FromSeconds((double)CurrentAudioSampleIndex / outputInfo.audioRate)
+					TimeSpan.FromSeconds((double)CurrentAudioSampleIndex / outputInfo.AudioRate)
 				);
-				audioSample.Duration = TimeSpan.FromSeconds((double)actualSampleCount / outputInfo.audioRate);
+				audioSample.Duration = TimeSpan.FromSeconds((double)actualSampleCount / outputInfo.AudioRate);
 				request.Sample = audioSample;
 				CurrentAudioSampleIndex += actualSampleCount;
 				return;
@@ -192,14 +192,14 @@ static partial class Output
 	[StructLayout(LayoutKind.Sequential, CharSet = CharSet.Auto)]
 	internal readonly unsafe struct OutputInfo
 	{
-		internal readonly int flags;
-		internal readonly int width, height;
-		internal readonly int rate, scale;
-		internal readonly int frameCount;
-		internal readonly int audioRate;
-		internal readonly int audioChannelCount;
-		internal readonly int audioSamplingCount;
-		internal readonly nint destination;
+		internal readonly int Flags;
+		internal readonly int Width, Height;
+		internal readonly int Rate, Scale;
+		internal readonly int FrameCount;
+		internal readonly int AudioRate;
+		internal readonly int AudioChannelCount;
+		internal readonly int AudioSamplingCount;
+		internal readonly nint Destination;
 		internal readonly delegate* unmanaged[Stdcall]<int, uint, void*> GetVideoFramePixels;
 		internal readonly delegate* unmanaged[Stdcall]<int, int, out int, uint, void*> GetAudioSample;
 		internal readonly delegate* unmanaged[Stdcall]<bool> IsAborted;
@@ -210,10 +210,10 @@ static partial class Output
 	[StructLayout(LayoutKind.Sequential, CharSet = CharSet.Auto)]
 	private unsafe struct OutputPluginTable
 	{
-		internal int flags;
-		internal nint pluginName;
-		internal nint fileFilters;
-		internal nint pluginDescription;
+		internal int Flags;
+		internal nint PluginName;
+		internal nint FileFilters;
+		internal nint PluginDescription;
 		internal delegate* unmanaged[Stdcall]<nint, bool> Output;
 		internal delegate* unmanaged[Stdcall]<nint, nint, bool> OpenOutputConfiguration;
 		// func_get_config_text in the SDK table. This was missing, which
@@ -239,10 +239,10 @@ static partial class Output
 	{
 		try
 		{
-			Logger?.LogInfo("Beginning...");
+			Logger?.Info("Beginning...");
 			var outputInfo = Marshal.PtrToStructure<OutputInfo>(ptr);
 			// Copy the destination out while the pointer is known to be valid.
-			var destination = Marshal.PtrToStringUni(outputInfo.destination)
+			var destination = Marshal.PtrToStringUni(outputInfo.Destination)
 				?? throw new InvalidOperationException("destination is null");
 
 			var result = false;
@@ -280,7 +280,7 @@ static partial class Output
 
 			if (failure is not null)
 			{
-				Logger?.Err(failure.ToString());
+				Logger?.Error(failure.ToString());
 				return false;
 			}
 
@@ -291,28 +291,28 @@ static partial class Output
 #pragma warning restore CA1031 // Do not catch general exception types
 		{
 			// Never let an exception cross into AviUtl2.
-			Logger?.Err(ex.ToString());
+			Logger?.Error(ex.ToString());
 			return false;
 		}
 	}
 
 	private static async Task<bool> OutputFileAsync(OutputInfo outputInfo, string destination)
 	{
-		Logger?.LogInfo($"Input: {outputInfo.width}x{outputInfo.height} {outputInfo.rate}/{outputInfo.scale}fps {outputInfo.frameCount} frames, audio {outputInfo.audioRate}Hz {outputInfo.audioChannelCount}ch {outputInfo.audioSamplingCount} samples.");
-		Logger?.LogInfo("Configuring video input...");
-		var inputVideoEncodingProperties = VideoEncodingProperties.CreateUncompressed(MediaEncodingSubtypes.Yuy2, (uint)outputInfo.width, (uint)outputInfo.height);
+		Logger?.Info($"Input: {outputInfo.Width}x{outputInfo.Height} {outputInfo.Rate}/{outputInfo.Scale}fps {outputInfo.FrameCount} frames, audio {outputInfo.AudioRate}Hz {outputInfo.AudioChannelCount}ch {outputInfo.AudioSamplingCount} samples.");
+		Logger?.Info("Configuring video input...");
+		var inputVideoEncodingProperties = VideoEncodingProperties.CreateUncompressed(MediaEncodingSubtypes.Yuy2, (uint)outputInfo.Width, (uint)outputInfo.Height);
 		var inputVideoStreamDescriptor = new VideoStreamDescriptor(inputVideoEncodingProperties);
-		inputVideoStreamDescriptor.EncodingProperties.FrameRate.Numerator = (uint)outputInfo.rate;
-		inputVideoStreamDescriptor.EncodingProperties.FrameRate.Denominator = (uint)outputInfo.scale;
+		inputVideoStreamDescriptor.EncodingProperties.FrameRate.Numerator = (uint)outputInfo.Rate;
+		inputVideoStreamDescriptor.EncodingProperties.FrameRate.Denominator = (uint)outputInfo.Scale;
 
-		Logger?.LogInfo("Configuring audio input...");
-		var inputAudioEncodingProperties = AudioEncodingProperties.CreatePcm((uint)outputInfo.audioRate, (uint)outputInfo.audioChannelCount, 16);
+		Logger?.Info("Configuring audio input...");
+		var inputAudioEncodingProperties = AudioEncodingProperties.CreatePcm((uint)outputInfo.AudioRate, (uint)outputInfo.AudioChannelCount, 16);
 		var inputAudioStreamDescriptor = new AudioStreamDescriptor(inputAudioEncodingProperties);
 
 		var (mediaEncodingProfile, formatName) = CreateProfile(destination);
-		Logger?.LogInfo($"Output format is {formatName}.");
+		Logger?.Info($"Output format is {formatName}.");
 
-		Logger?.LogInfo("Preparing media stream...");
+		Logger?.Info("Preparing media stream...");
 		// Audio-only profiles (M4A, MP3, ...) must not be given a video
 		// stream: the transcoder rejects the combination instead of
 		// dropping the video. Their Video property is null.
@@ -324,13 +324,13 @@ static partial class Output
 		mediaStreamSource.Starting += callbacks.Starting;
 		mediaStreamSource.SampleRequested += callbacks.SampleRequested;
 
-		Logger?.LogInfo("Preparing media transcoder...");
+		Logger?.Info("Preparing media transcoder...");
 		var mediaTranscoder = new MediaTranscoder
 		{
-			HardwareAccelerationEnabled = HardwareAcceleration
+			HardwareAccelerationEnabled = IsHardwareAccelerationEnabled
 		};
 
-		Logger?.LogInfo("Preparing destination file...");
+		Logger?.Info("Preparing destination file...");
 		using var outputDestination = await FileRandomAccessStream.OpenAsync
 			(
 			destination,
@@ -339,7 +339,7 @@ static partial class Output
 			FileOpenDisposition.CreateAlways
 			).AsTask().ConfigureAwait(false);
 
-		Logger?.LogInfo("Preparing transcoder...");
+		Logger?.Info("Preparing transcoder...");
 		var result = await mediaTranscoder.PrepareMediaStreamSourceTranscodeAsync
 			(
 			mediaStreamSource,
@@ -351,13 +351,13 @@ static partial class Output
 			switch (result.FailureReason)
 			{
 				case TranscodeFailureReason.CodecNotFound:
-					Logger?.Err("Codec not found");
+					Logger?.Error("Codec not found");
 					break;
 				case TranscodeFailureReason.InvalidProfile:
-					Logger?.Err("Invalid profile");
+					Logger?.Error("Invalid profile");
 					break;
 				case TranscodeFailureReason.Unknown:
-					Logger?.Err("Unknown error");
+					Logger?.Error("Unknown error");
 					break;
 				case TranscodeFailureReason.None:
 				default:
@@ -367,15 +367,15 @@ static partial class Output
 			return false;
 		}
 
-		Logger?.LogInfo("Working...");
+		Logger?.Info("Working...");
 		await result.TranscodeAsync().AsTask().ConfigureAwait(false);
-		if (callbacks.Aborted)
+		if (callbacks.IsAborted)
 		{
-			Logger?.LogInfo("Aborted.");
+			Logger?.Info("Aborted.");
 			return false;
 		}
 
-		Logger?.LogInfo("Done.");
+		Logger?.Info("Done.");
 		return true;
 	}
 
@@ -408,7 +408,7 @@ static partial class Output
 		}
 
 		ConfigurationText = StringPointer.DangerousAllocateStringPointer(
-			$"Video {VideoQuality}, Audio {AudioQuality}, Hardware acceleration {(HardwareAcceleration ? "on" : "off")}");
+			$"Video {VideoQuality}, Audio {AudioQuality}, Hardware acceleration {(IsHardwareAccelerationEnabled ? "on" : "off")}");
 		return ConfigurationText;
 	}
 
@@ -416,7 +416,7 @@ static partial class Output
 	// values that were hard-coded before the dialog existed.
 	private static VideoEncodingQuality VideoQuality { get; set; } = VideoEncodingQuality.HD1080p;
 	private static AudioEncodingQuality AudioQuality { get; set; } = AudioEncodingQuality.High;
-	private static bool HardwareAcceleration { get; set; } = true;
+	private static bool IsHardwareAccelerationEnabled { get; set; } = true;
 
 	private static readonly VideoEncodingQuality[] VideoQualities =
 	[
@@ -493,7 +493,7 @@ static partial class Output
 		var projectFile = Marshal.PtrToStructure<ProjectFile>(project);
 		VideoQuality = ParseQuality(GetProjectParam(projectFile, "WinRTOutput: Video quality"), VideoQualities, VideoQuality);
 		AudioQuality = ParseQuality(GetProjectParam(projectFile, "WinRTOutput: Audio quality"), AudioQualities, AudioQuality);
-		HardwareAcceleration = GetProjectParam(projectFile, "WinRTOutput: Hardware acceleration") != "0";
+		IsHardwareAccelerationEnabled = GetProjectParam(projectFile, "WinRTOutput: Hardware acceleration") != "0";
 		return true;
 	}
 
@@ -503,7 +503,7 @@ static partial class Output
 		var projectFile = Marshal.PtrToStructure<ProjectFile>(project);
 		SetProjectParam(projectFile, "WinRTOutput: Video quality", ((int)VideoQuality).ToString(System.Globalization.CultureInfo.InvariantCulture));
 		SetProjectParam(projectFile, "WinRTOutput: Audio quality", ((int)AudioQuality).ToString(System.Globalization.CultureInfo.InvariantCulture));
-		SetProjectParam(projectFile, "WinRTOutput: Hardware acceleration", HardwareAcceleration ? "1" : "0");
+		SetProjectParam(projectFile, "WinRTOutput: Hardware acceleration", IsHardwareAccelerationEnabled ? "1" : "0");
 		return true;
 	}
 
@@ -540,7 +540,7 @@ static partial class Output
 #pragma warning restore CA1031 // Do not catch general exception types
 		{
 			// Never let an exception cross into user32.
-			Logger?.Err(ex.ToString());
+			Logger?.Error(ex.ToString());
 			_ = PInvoke.DestroyWindow(window);
 			return default;
 		}
@@ -569,7 +569,7 @@ static partial class Output
 							AudioQuality = AudioQualities[audioIndex];
 						}
 
-						HardwareAcceleration = PInvoke.SendMessage(PInvoke.GetDlgItem(window, HardwareAccelerationCheckId), PInvoke.BM_GETCHECK, default, default).Value != 0;
+						IsHardwareAccelerationEnabled = PInvoke.SendMessage(PInvoke.GetDlgItem(window, HardwareAccelerationCheckId), PInvoke.BM_GETCHECK, default, default).Value != 0;
 						_ = PInvoke.DestroyWindow(window);
 						return default;
 					case IDCANCEL:
@@ -586,13 +586,13 @@ static partial class Output
 		}
 	}
 
-	private static bool ConfigurationClassRegistered { get; set; }
+	private static bool IsConfigurationClassRegistered { get; set; }
 
 	// A plain window with child controls and its own modal loop.
 	// DialogBoxIndirectParam with an in-memory template returned -1
 	// and then faulted inside user32, so the template path is avoided.
 	[UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
-	private static unsafe bool OpenOutputConfiguration(nint hwnd, nint dllHinst)
+	private static unsafe bool OpenOutputConfiguration(nint hwnd, nint dllInstance)
 	{
 		const uint CBS_DROPDOWNLIST = 0x00000003;
 		const uint BS_AUTOCHECKBOX = 0x00000003;
@@ -602,9 +602,9 @@ static partial class Output
 		try
 		{
 			var parent = new HWND((void*)hwnd);
-			var instance = new HINSTANCE((void*)dllHinst);
+			var instance = new HINSTANCE((void*)dllInstance);
 
-			if (!ConfigurationClassRegistered)
+			if (!IsConfigurationClassRegistered)
 			{
 				fixed (char* className = "WinRTOutputConfiguration")
 				{
@@ -619,12 +619,12 @@ static partial class Output
 					};
 					if (PInvoke.RegisterClassEx(in windowClass) == 0)
 					{
-						Logger?.Err($"RegisterClassEx failed: {Marshal.GetLastWin32Error()}");
+						Logger?.Error($"RegisterClassEx failed: {Marshal.GetLastWin32Error()}");
 						return false;
 					}
 				}
 
-				ConfigurationClassRegistered = true;
+				IsConfigurationClassRegistered = true;
 			}
 
 			HWND dialog;
@@ -639,7 +639,7 @@ static partial class Output
 
 			if (dialog.IsNull)
 			{
-				Logger?.Err($"CreateWindowEx failed: {Marshal.GetLastWin32Error()}");
+				Logger?.Error($"CreateWindowEx failed: {Marshal.GetLastWin32Error()}");
 				return false;
 			}
 
@@ -669,7 +669,7 @@ static partial class Output
 
 			AddComboItems(dialog, VideoQualityComboId, VideoQualityNames, VideoQualities, VideoQuality);
 			AddComboItems(dialog, AudioQualityComboId, AudioQualityNames, AudioQualities, AudioQuality);
-			_ = PInvoke.SendMessage(PInvoke.GetDlgItem(dialog, HardwareAccelerationCheckId), PInvoke.BM_SETCHECK, new WPARAM((nuint)(HardwareAcceleration ? 1 : 0)), default);
+			_ = PInvoke.SendMessage(PInvoke.GetDlgItem(dialog, HardwareAccelerationCheckId), PInvoke.BM_SETCHECK, new WPARAM((nuint)(IsHardwareAccelerationEnabled ? 1 : 0)), default);
 
 			_ = PInvoke.EnableWindow(parent, false);
 			try
@@ -694,7 +694,7 @@ static partial class Output
 		catch (Exception ex)
 #pragma warning restore CA1031 // Do not catch general exception types
 		{
-			Logger?.Err(ex.ToString());
+			Logger?.Error(ex.ToString());
 			return false;
 		}
 	}
@@ -702,13 +702,13 @@ static partial class Output
 	[UnmanagedCallersOnly(EntryPoint = "UninitializePlugin", CallConvs = [typeof(CallConvStdcall)])]
 	private static unsafe void UninitializePlugin()
 	{
-		StringPointer.DangerousFreeStringPointer(PluginTable->pluginName);
-		StringPointer.DangerousFreeStringPointer(PluginTable->fileFilters);
-		StringPointer.DangerousFreeStringPointer(PluginTable->pluginDescription);
+		StringPointer.DangerousFreeStringPointer(PluginTable->PluginName);
+		StringPointer.DangerousFreeStringPointer(PluginTable->FileFilters);
+		StringPointer.DangerousFreeStringPointer(PluginTable->PluginDescription);
 		NativeMemory.Free(PluginTable);
 	}
 	[UnmanagedCallersOnly(EntryPoint = "InitializeLogger", CallConvs = [typeof(CallConvStdcall)])]
-	private static void InitializeLogger(nint ptr) => Logger = new Logging(ptr);
+	private static void InitializeLogger(nint pointer) => Logger = new Logging(pointer);
 
 	[UnmanagedCallersOnly(EntryPoint = "GetOutputPluginTable", CallConvs = [typeof(CallConvStdcall)])]
 	private static unsafe nint GetOutputPluginTable()
@@ -719,10 +719,10 @@ static partial class Output
 			// null on purpose, and uninitialized memory would hand AviUtl2
 			// garbage pointers to call.
 			PluginTable = (OutputPluginTable*)NativeMemory.AllocZeroed(1, (nuint)sizeof(OutputPluginTable));
-			PluginTable->flags = (1 << 0) | (1 << 1) | (1 << 3); // video, audio, project config
-			PluginTable->pluginName = StringPointer.DangerousAllocateStringPointer("WinRTOutput");
-			PluginTable->fileFilters = StringPointer.DangerousAllocateStringPointer("MP4 (*.mp4)\0*.mp4\0WMV (*.wmv)\0*.wmv\0AVI (*.avi)\0*.avi\0M4A (*.m4a)\0*.m4a\0MP3 (*.mp3)\0*.mp3\0WMA (*.wma)\0*.wma\0WAV (*.wav)\0*.wav\0FLAC (*.flac)\0*.flac\0");
-			PluginTable->pluginDescription = StringPointer.DangerousAllocateStringPointer("WinRTOutput");
+			PluginTable->Flags = (1 << 0) | (1 << 1) | (1 << 3); // video, audio, project config
+			PluginTable->PluginName = StringPointer.DangerousAllocateStringPointer("WinRTOutput");
+			PluginTable->FileFilters = StringPointer.DangerousAllocateStringPointer("MP4 (*.mp4)\0*.mp4\0WMV (*.wmv)\0*.wmv\0AVI (*.avi)\0*.avi\0M4A (*.m4a)\0*.m4a\0MP3 (*.mp3)\0*.mp3\0WMA (*.wma)\0*.wma\0WAV (*.wav)\0*.wav\0FLAC (*.flac)\0*.flac\0");
+			PluginTable->PluginDescription = StringPointer.DangerousAllocateStringPointer("WinRTOutput");
 			PluginTable->Output = &OutputFile;
 			PluginTable->OpenOutputConfiguration = &OpenOutputConfiguration;
 			PluginTable->GetConfigurationText = &GetConfigurationText;
