@@ -76,6 +76,7 @@ internal sealed class MediaStreamSourceCallbacks(Output.OutputInfo outputInfo, L
 {
 	private int CurrentVideoFrameIndex { get; set; }
 	private int CurrentAudioSampleIndex { get; set; }
+	internal bool Aborted { get; private set; }
 	internal void Starting(MediaStreamSource _, MediaStreamSourceStartingEventArgs args)
 	{
 		logger?.LogInfo("MSS starting...");
@@ -84,6 +85,16 @@ internal sealed class MediaStreamSourceCallbacks(Output.OutputInfo outputInfo, L
 	internal unsafe void SampleRequested(MediaStreamSource _, MediaStreamSourceSampleRequestedEventArgs args)
 	{
 		var request = args.Request;
+
+		// Returning null for both streams ends the transcode. The
+		// Aborted flag is what keeps that from being reported as a
+		// successful, merely shorter, output.
+		if (outputInfo.IsAborted())
+		{
+			Aborted = true;
+			request.Sample = null;
+			return;
+		}
 
 		switch (request.StreamDescriptor)
 		{
@@ -366,6 +377,12 @@ static partial class Output
 
 		Logger?.LogInfo("Working...");
 		await result.TranscodeAsync().AsTask().ConfigureAwait(false);
+		if (callbacks.Aborted)
+		{
+			Logger?.LogInfo("Aborted.");
+			return false;
+		}
+
 		Logger?.LogInfo("Done.");
 		return true;
 	}
