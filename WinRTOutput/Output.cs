@@ -19,6 +19,7 @@ internal sealed unsafe class StringPointer : SafeHandleZeroOrMinusOneIsInvalid
 		{
 			NativeMemory.Copy(source, (char*)result, (nuint)str.Length * sizeof(char));
 		}
+
 		((char*)result)[str.Length] = '\0';
 		return result;
 	}
@@ -31,7 +32,7 @@ internal sealed unsafe class StringPointer : SafeHandleZeroOrMinusOneIsInvalid
 	}
 }
 
-internal sealed unsafe class Logging(nint ptr)
+internal sealed unsafe class Logging(in nint ptr)
 {
 	[StructLayout(LayoutKind.Sequential, CharSet = CharSet.Auto)]
 	private readonly ref struct Logger
@@ -44,27 +45,27 @@ internal sealed unsafe class Logging(nint ptr)
 	}
 	private Logger* LoggerPtr { get; } = (Logger*)ptr;
 
-	internal void Log(string message)
+	internal void Log(in string message)
 	{
 		using var messagePtr = new StringPointer(message);
 		LoggerPtr->Log(LoggerPtr, messagePtr.DangerousGetHandle());
 	}
-	internal void LogInfo(string message)
+	internal void LogInfo(in string message)
 	{
 		using var messagePtr = new StringPointer(message);
 		LoggerPtr->LogInfo(LoggerPtr, messagePtr.DangerousGetHandle());
 	}
-	internal void Warn(string message)
+	internal void Warn(in string message)
 	{
 		using var messagePtr = new StringPointer(message);
 		LoggerPtr->Warn(LoggerPtr, messagePtr.DangerousGetHandle());
 	}
-	internal void Err(string message)
+	internal void Err(in string message)
 	{
 		using var messagePtr = new StringPointer(message);
 		LoggerPtr->Err(LoggerPtr, messagePtr.DangerousGetHandle());
 	}
-	internal void VerboseLog(string message)
+	internal void VerboseLog(in string message)
 	{
 		using var messagePtr = new StringPointer(message);
 		LoggerPtr->VerboseLog(LoggerPtr, messagePtr.DangerousGetHandle());
@@ -87,19 +88,21 @@ internal sealed class MediaStreamSourceCallbacks(Output.OutputInfo outputInfo, L
 		switch (request.StreamDescriptor)
 		{
 			case VideoStreamDescriptor:
-					if (CurrentVideoFrameIndex >= outputInfo.frameCount)
+				if (CurrentVideoFrameIndex >= outputInfo.frameCount)
 				{
 					request.Sample = null;
 					return;
 				}
+
 				outputInfo.SetEstimatedTimeOfCompletion(CurrentVideoFrameIndex, outputInfo.frameCount);
 				// func_get_video(frame, format). format 'YUY2' = 0x32595559.
-				var videoFramePixels = outputInfo.GetVideoFramePixels(CurrentVideoFrameIndex, 0x32595559u);
-				if (videoFramePixels == null)
+				var videoFramePixels = (byte*)outputInfo.GetVideoFramePixels(CurrentVideoFrameIndex, 0x32595559u);
+				if (videoFramePixels is null)
 				{
 					request.Sample = null;
 					return;
 				}
+
 				var videoFrameBuffer = new Windows.Storage.Streams.Buffer((uint)(outputInfo.width * outputInfo.height * 2));
 				// Buffer.Length starts at 0, not Capacity. Without this the
 				// copy below copies nothing and every sample is empty.
@@ -119,7 +122,7 @@ internal sealed class MediaStreamSourceCallbacks(Output.OutputInfo outputInfo, L
 				return;
 
 			case AudioStreamDescriptor:
-					// func_get_audio(start, length, readed, format).
+				// func_get_audio(start, length, readed, format).
 				// format 1 = WAVE_FORMAT_PCM (PCM 16bit). Ask for at most one second.
 				var requestedSampleCount = Math.Min
 				(
@@ -131,14 +134,15 @@ internal sealed class MediaStreamSourceCallbacks(Output.OutputInfo outputInfo, L
 					request.Sample = null;
 					return;
 				}
-				var audioSampleData = outputInfo.GetAudioSample
+
+				var audioSampleData = (byte*)outputInfo.GetAudioSample
 				(
 					CurrentAudioSampleIndex,
 					requestedSampleCount,
 					out var actualSampleCount,
 					1u
 				);
-				if (actualSampleCount == 0 || audioSampleData == null)
+				if (actualSampleCount == 0 || audioSampleData is null)
 				{
 					request.Sample = null;
 					return;
@@ -167,7 +171,20 @@ internal sealed class MediaStreamSourceCallbacks(Output.OutputInfo outputInfo, L
 	}
 }
 
-internal sealed partial class Output
+// WinRT apartment initialization for the dedicated worker thread.
+// RO_INIT_MULTITHREADED = 1. S_OK (0) and S_FALSE (1, already initialized
+// for MTA) are both success; only pair RoUninitialize with a success.
+internal static partial class UnsafeNativeMethods
+{
+	[LibraryImport("combase.dll")]
+	[DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+	internal static partial int RoInitialize(int initType);
+	[LibraryImport("combase.dll")]
+	[DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+	internal static partial void RoUninitialize();
+}
+
+static partial class Output
 {
 	[StructLayout(LayoutKind.Sequential, CharSet = CharSet.Auto)]
 	internal readonly unsafe struct OutputInfo
@@ -207,26 +224,15 @@ internal sealed partial class Output
 	private static Logging? Logger { get; set; }
 	private static unsafe OutputPluginTable* PluginTable { get; set; }
 
-	// WinRT apartment initialization for the dedicated worker thread.
-	// RO_INIT_MULTITHREADED = 1. S_OK (0) and S_FALSE (1, already initialized
-	// for MTA) are both success; only pair RoUninitialize with a success.
-	[LibraryImport("combase.dll")]
-	private static partial int RoInitialize(int initType);
-	[LibraryImport("combase.dll")]
-	private static partial void RoUninitialize();
-
 	// The plugin entry point is synchronous and cannot be async. Blocking this
 	// thread is expected; what must not be blocked is the thread that owns the
 	// WinRT objects and receives MediaStreamSource events. So the whole WinRT
 	// pipeline (object creation included) runs on one dedicated MTA thread
 	// with no SynchronizationContext, and this thread only joins it.
 	[UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
-	private static bool OutputFile(nint ptr)
-	{
-		return OutputFileCore(ptr);
-	}
+	private static bool OutputFile(nint ptr) => OutputFileCore(ptr);
 
-	private static bool OutputFileCore(nint ptr)
+	private static bool OutputFileCore(in nint ptr)
 	{
 		try
 		{
@@ -240,16 +246,19 @@ internal sealed partial class Output
 			Exception? failure = null;
 			var thread = new Thread(() =>
 			{
-				var hr = RoInitialize(1);
+				var hr = UnsafeNativeMethods.RoInitialize(1);
 				try
 				{
 					if (hr < 0)
 					{
 						throw new InvalidOperationException($"RoInitialize failed: 0x{hr:X8}");
 					}
+
 					result = OutputFileAsync(outputInfo, destination).GetAwaiter().GetResult();
 				}
+#pragma warning disable CA1031 // Do not catch general exception types
 				catch (Exception ex)
+#pragma warning restore CA1031 // Do not catch general exception types
 				{
 					failure = ex;
 				}
@@ -257,7 +266,7 @@ internal sealed partial class Output
 				{
 					if (hr >= 0)
 					{
-						RoUninitialize();
+						UnsafeNativeMethods.RoUninitialize();
 					}
 				}
 			});
@@ -271,9 +280,12 @@ internal sealed partial class Output
 				Logger?.Err(failure.ToString());
 				return false;
 			}
+
 			return result;
 		}
+#pragma warning disable CA1031 // Do not catch general exception types
 		catch (Exception ex)
+#pragma warning restore CA1031 // Do not catch general exception types
 		{
 			// Never let an exception cross into AviUtl2.
 			Logger?.Err(ex.ToString());
@@ -343,6 +355,7 @@ internal sealed partial class Output
 				default:
 					break;
 			}
+
 			return false;
 		}
 
@@ -352,10 +365,7 @@ internal sealed partial class Output
 		return true;
 	}
 	[UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
-	private static bool OpenOutputConfiguration(nint hwnd, nint dllHinst)
-	{
-		return true;
-	}
+	private static bool OpenOutputConfiguration(nint hwnd, nint dllHinst) => true;
 
 	private static nint ConfigurationText { get; set; }
 
@@ -366,20 +376,15 @@ internal sealed partial class Output
 		{
 			ConfigurationText = StringPointer.DangerousAllocateStringPointer("");
 		}
+
 		return ConfigurationText;
 	}
 
 	[UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
-	private static bool LoadProjectConfiguration(nint project)
-	{
-		return true;
-	}
+	private static bool LoadProjectConfiguration(nint project) => true;
 
 	[UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
-	private static bool SaveProjectConfiguration(nint project)
-	{
-		return true;
-	}
+	private static bool SaveProjectConfiguration(nint project) => true;
 
 	[UnmanagedCallersOnly(EntryPoint = "UninitializePlugin", CallConvs = [typeof(CallConvStdcall)])]
 	private static unsafe void UninitializePlugin()
@@ -390,10 +395,7 @@ internal sealed partial class Output
 		NativeMemory.Free(PluginTable);
 	}
 	[UnmanagedCallersOnly(EntryPoint = "InitializeLogger", CallConvs = [typeof(CallConvStdcall)])]
-	private static void InitializeLogger(nint ptr)
-	{
-		Logger = new Logging(ptr);
-	}
+	private static void InitializeLogger(nint ptr) => Logger = new Logging(ptr);
 
 	[UnmanagedCallersOnly(EntryPoint = "GetOutputPluginTable", CallConvs = [typeof(CallConvStdcall)])]
 	private static unsafe nint GetOutputPluginTable()
@@ -414,6 +416,7 @@ internal sealed partial class Output
 			PluginTable->LoadProjectConfiguration = &LoadProjectConfiguration;
 			PluginTable->SaveProjectConfiguration = &SaveProjectConfiguration;
 		}
+
 		return (nint)PluginTable;
 	}
 }
