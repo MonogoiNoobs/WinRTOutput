@@ -12,6 +12,8 @@ internal enum Mp4VideoCodec
 {
 	H264,
 	Hevc,
+	Vp9,
+	Av1,
 }
 
 internal enum M4aAudioCodec
@@ -70,8 +72,8 @@ internal static class OutputConfiguration
 		AudioEncodingQuality.Medium,
 		AudioEncodingQuality.Low,
 	];
-	private static readonly Mp4VideoCodec[] Mp4Codecs = [Mp4VideoCodec.H264, Mp4VideoCodec.Hevc];
-	private static readonly string[] Mp4CodecNames = ["H.264", "HEVC"];
+	private static readonly Mp4VideoCodec[] Mp4Codecs = [Mp4VideoCodec.H264, Mp4VideoCodec.Hevc, Mp4VideoCodec.Vp9, Mp4VideoCodec.Av1];
+	private static readonly string[] Mp4CodecNames = ["H.264", "HEVC", "VP9", "AV1"];
 	private static readonly M4aAudioCodec[] M4aCodecs = [M4aAudioCodec.Aac, M4aAudioCodec.Alac];
 	private static readonly string[] M4aCodecNames = ["AAC", "ALAC"];
 

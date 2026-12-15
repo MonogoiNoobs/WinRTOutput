@@ -105,6 +105,11 @@ static partial class Output
 			if (failure is not null)
 			{
 				Logger?.Error(failure.ToString());
+				if (CodecSupportHint(destination) is { } hint)
+				{
+					Logger?.Error(hint);
+				}
+
 				return false;
 			}
 
@@ -188,6 +193,11 @@ static partial class Output
 					break;
 			}
 
+			if (CodecSupportHint(destination) is { } hint)
+			{
+				Logger?.Error(hint);
+			}
+
 			return false;
 		}
 
@@ -203,16 +213,38 @@ static partial class Output
 		return true;
 	}
 
-	// One profile per extension. CreateHevc, CreateAv1, and CreateVp9
-	// are codec profiles in an MP4 container, so no extension selects
-	// them unambiguously; CreateAlac shares .m4a with CreateM4a. Those
-	// four are left out rather than guessed from the file name.
+	// VP9 and AV1 have no software encoder in Media Foundation, and
+	// the Microsoft Store extensions for them are decode-only, so
+	// those profiles only work on hardware that can encode them.
+	private static string? CodecSupportHint(string destination)
+	{
+		if (!Path.GetExtension(destination).Equals(".MP4", StringComparison.OrdinalIgnoreCase))
+		{
+			return null;
+		}
+
+		return OutputConfiguration.Mp4Codec switch
+		{
+			Mp4VideoCodec.Vp9 => "VP9 encoding requires Intel Quick Sync (Gen11 or later) or Arc hardware; NVIDIA NVENC and AMD VCN do not encode VP9.",
+			Mp4VideoCodec.Av1 => "AV1 encoding requires NVIDIA RTX 40 or later, AMD RDNA 3 or later, Intel Arc, or Core Ultra hardware.",
+			_ => null,
+		};
+	}
+
+	// One profile per extension, except MP4 and M4A, whose codec is
+	// chosen in the configuration: CreateHevc, CreateVp9, and
+	// CreateAv1 are codec profiles in an MP4 container, and
+	// CreateAlac shares .m4a with CreateM4a.
 	private static (MediaEncodingProfile Profile, string Name) CreateProfile(string destination) =>
 		Path.GetExtension(destination).ToUpperInvariant() switch
 		{
-			".MP4" => OutputConfiguration.Mp4Codec == Mp4VideoCodec.Hevc
-				? (MediaEncodingProfile.CreateHevc(OutputConfiguration.VideoQuality), "MP4 (HEVC)")
-				: (MediaEncodingProfile.CreateMp4(OutputConfiguration.VideoQuality), "MP4 (H.264)"),
+			".MP4" => OutputConfiguration.Mp4Codec switch
+			{
+				Mp4VideoCodec.Hevc => (MediaEncodingProfile.CreateHevc(OutputConfiguration.VideoQuality), "MP4 (HEVC)"),
+				Mp4VideoCodec.Vp9 => (MediaEncodingProfile.CreateVp9(OutputConfiguration.VideoQuality), "MP4 (VP9)"),
+				Mp4VideoCodec.Av1 => (MediaEncodingProfile.CreateAv1(OutputConfiguration.VideoQuality), "MP4 (AV1)"),
+				_ => (MediaEncodingProfile.CreateMp4(OutputConfiguration.VideoQuality), "MP4 (H.264)"),
+			},
 			".WMV" => (MediaEncodingProfile.CreateWmv(OutputConfiguration.VideoQuality), "WMV"),
 			".AVI" => (MediaEncodingProfile.CreateAvi(OutputConfiguration.VideoQuality), "AVI"),
 			".M4A" => OutputConfiguration.M4aCodec == M4aAudioCodec.Alac
