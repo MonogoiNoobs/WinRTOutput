@@ -335,7 +335,7 @@ static partial class Output
 		Logger?.LogInfo("Preparing media transcoder...");
 		var mediaTranscoder = new MediaTranscoder
 		{
-			HardwareAccelerationEnabled = true
+			HardwareAccelerationEnabled = HardwareAcceleration
 		};
 
 		Logger?.LogInfo("Preparing destination file...");
@@ -394,38 +394,407 @@ static partial class Output
 	private static (MediaEncodingProfile Profile, string Name) CreateProfile(string destination) =>
 		Path.GetExtension(destination).ToUpperInvariant() switch
 		{
-			".MP4" => (MediaEncodingProfile.CreateMp4(VideoEncodingQuality.HD1080p), "MP4"),
-			".WMV" => (MediaEncodingProfile.CreateWmv(VideoEncodingQuality.HD1080p), "WMV"),
-			".AVI" => (MediaEncodingProfile.CreateAvi(VideoEncodingQuality.HD1080p), "AVI"),
-			".M4A" => (MediaEncodingProfile.CreateM4a(AudioEncodingQuality.High), "M4A"),
-			".MP3" => (MediaEncodingProfile.CreateMp3(AudioEncodingQuality.High), "MP3"),
-			".WMA" => (MediaEncodingProfile.CreateWma(AudioEncodingQuality.High), "WMA"),
-			".WAV" => (MediaEncodingProfile.CreateWav(AudioEncodingQuality.High), "WAV"),
-			".FLAC" => (MediaEncodingProfile.CreateFlac(AudioEncodingQuality.High), "FLAC"),
+			".MP4" => (MediaEncodingProfile.CreateMp4(VideoQuality), "MP4"),
+			".WMV" => (MediaEncodingProfile.CreateWmv(VideoQuality), "WMV"),
+			".AVI" => (MediaEncodingProfile.CreateAvi(VideoQuality), "AVI"),
+			".M4A" => (MediaEncodingProfile.CreateM4a(AudioQuality), "M4A"),
+			".MP3" => (MediaEncodingProfile.CreateMp3(AudioQuality), "MP3"),
+			".WMA" => (MediaEncodingProfile.CreateWma(AudioQuality), "WMA"),
+			".WAV" => (MediaEncodingProfile.CreateWav(AudioQuality), "WAV"),
+			".FLAC" => (MediaEncodingProfile.CreateFlac(AudioQuality), "FLAC"),
 			var extension => throw new InvalidOperationException($"Unsupported output extension: {extension}"),
 		};
-
-	[UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
-	private static bool OpenOutputConfiguration(nint hwnd, nint dllHinst) => true;
 
 	private static nint ConfigurationText { get; set; }
 
 	[UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
 	private static nint GetConfigurationText()
 	{
-		if (ConfigurationText == 0)
+		if (ConfigurationText != 0)
 		{
-			ConfigurationText = StringPointer.DangerousAllocateStringPointer("");
+			StringPointer.DangerousFreeStringPointer(ConfigurationText);
 		}
 
+		ConfigurationText = StringPointer.DangerousAllocateStringPointer(
+			$"Video {VideoQuality}, Audio {AudioQuality}, Hardware acceleration {(HardwareAcceleration ? "on" : "off")}");
 		return ConfigurationText;
 	}
 
-	[UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
-	private static bool LoadProjectConfiguration(nint project) => true;
+	// Settings, persisted in the project file. The defaults match the
+	// values that were hard-coded before the dialog existed.
+	private static VideoEncodingQuality VideoQuality { get; set; } = VideoEncodingQuality.HD1080p;
+	private static AudioEncodingQuality AudioQuality { get; set; } = AudioEncodingQuality.High;
+	private static bool HardwareAcceleration { get; set; } = true;
+
+	private static readonly VideoEncodingQuality[] VideoQualities =
+	[
+		VideoEncodingQuality.Uhd4320p,
+		VideoEncodingQuality.Uhd2160p,
+		VideoEncodingQuality.HD1080p,
+		VideoEncodingQuality.HD720p,
+		VideoEncodingQuality.Wvga,
+		VideoEncodingQuality.Ntsc,
+		VideoEncodingQuality.Pal,
+		VideoEncodingQuality.Vga,
+		VideoEncodingQuality.Qvga,
+	];
+	private static readonly string[] VideoQualityNames =
+	[
+		"Uhd4320p", "Uhd2160p", "HD1080p", "HD720p",
+		"Wvga", "Ntsc", "Pal", "Vga", "Qvga",
+	];
+	private static readonly string[] AudioQualityNames = ["High", "Medium", "Low"];
+	private static readonly AudioEncodingQuality[] AudioQualities =
+	[
+		AudioEncodingQuality.High,
+		AudioEncodingQuality.Medium,
+		AudioEncodingQuality.Low,
+	];
+
+	[StructLayout(LayoutKind.Sequential)]
+	private readonly unsafe struct ProjectFile
+	{
+		internal readonly delegate* unmanaged[Stdcall]<nint, nint> GetParamString;
+		internal readonly delegate* unmanaged[Stdcall]<nint, nint, void> SetParamString;
+	}
+
+	private static unsafe string? GetProjectParam(ProjectFile project, string key)
+	{
+		var keyBytes = System.Text.Encoding.UTF8.GetBytes(key + '\0');
+		fixed (byte* keyPtr = keyBytes)
+		{
+			var value = project.GetParamString((nint)keyPtr);
+			return value == 0 ? null : Marshal.PtrToStringUTF8(value);
+		}
+	}
+
+	private static unsafe void SetProjectParam(ProjectFile project, string key, string value)
+	{
+		var keyBytes = System.Text.Encoding.UTF8.GetBytes(key + '\0');
+		var valueBytes = System.Text.Encoding.UTF8.GetBytes(value + '\0');
+		fixed (byte* keyPtr = keyBytes)
+		fixed (byte* valuePtr = valueBytes)
+		{
+			project.SetParamString((nint)keyPtr, (nint)valuePtr);
+		}
+	}
+
+	private static T ParseQuality<T>(string? value, T[] values, T fallback) where T : struct, Enum
+	{
+		if (int.TryParse(value, System.Globalization.CultureInfo.InvariantCulture, out var parsed))
+		{
+			foreach (var candidate in values)
+			{
+				if (Convert.ToInt32(candidate, System.Globalization.CultureInfo.InvariantCulture) == parsed)
+				{
+					return candidate;
+				}
+			}
+		}
+
+		return fallback;
+	}
 
 	[UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
-	private static bool SaveProjectConfiguration(nint project) => true;
+	private static bool LoadProjectConfiguration(nint project)
+	{
+		var projectFile = Marshal.PtrToStructure<ProjectFile>(project);
+		VideoQuality = ParseQuality(GetProjectParam(projectFile, "WinRTOutput: Video quality"), VideoQualities, VideoQuality);
+		AudioQuality = ParseQuality(GetProjectParam(projectFile, "WinRTOutput: Audio quality"), AudioQualities, AudioQuality);
+		HardwareAcceleration = GetProjectParam(projectFile, "WinRTOutput: Hardware acceleration") != "0";
+		return true;
+	}
+
+	[UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
+	private static bool SaveProjectConfiguration(nint project)
+	{
+		var projectFile = Marshal.PtrToStructure<ProjectFile>(project);
+		SetProjectParam(projectFile, "WinRTOutput: Video quality", ((int)VideoQuality).ToString(System.Globalization.CultureInfo.InvariantCulture));
+		SetProjectParam(projectFile, "WinRTOutput: Audio quality", ((int)AudioQuality).ToString(System.Globalization.CultureInfo.InvariantCulture));
+		SetProjectParam(projectFile, "WinRTOutput: Hardware acceleration", HardwareAcceleration ? "1" : "0");
+		return true;
+	}
+
+	private const int VideoQualityComboId = 1001;
+	private const int AudioQualityComboId = 1002;
+	private const int HardwareAccelerationCheckId = 1003;
+
+	[LibraryImport("user32.dll")]
+	[DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+	private static partial nint GetDlgItem(nint dialog, int id);
+
+	[LibraryImport("user32.dll", EntryPoint = "SendMessageW")]
+	[DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+	private static partial nint SendMessage(nint window, uint message, nint wParam, nint lParam);
+
+	[StructLayout(LayoutKind.Sequential)]
+	private struct WindowClassEx
+	{
+		internal uint Size;
+		internal uint Style;
+		internal nint WindowProc;
+		internal int ClassExtra;
+		internal int WindowExtra;
+		internal nint Instance;
+		internal nint Icon;
+		internal nint Cursor;
+		internal nint Background;
+		internal nint MenuName;
+		internal nint ClassName;
+		internal nint IconSmall;
+	}
+
+	[StructLayout(LayoutKind.Sequential)]
+	private struct Message
+	{
+		internal nint Window;
+		internal uint Id;
+		internal nint WParam;
+		internal nint LParam;
+		internal uint Time;
+		internal int PointX;
+		internal int PointY;
+		internal uint Private;
+	}
+
+	[LibraryImport("user32.dll", EntryPoint = "RegisterClassExW", SetLastError = true)]
+	[DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+	private static partial ushort RegisterClassEx(in WindowClassEx windowClass);
+
+	[LibraryImport("user32.dll", EntryPoint = "CreateWindowExW", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
+	[DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+	private static partial nint CreateWindowEx(uint exStyle, string className, string? windowName, uint style, int x, int y, int width, int height, nint parent, nint menu, nint instance, nint param);
+
+	[LibraryImport("user32.dll", EntryPoint = "DefWindowProcW")]
+	[DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+	private static partial nint DefWindowProc(nint window, uint message, nint wParam, nint lParam);
+
+	[LibraryImport("user32.dll")]
+	[DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+	private static partial int DestroyWindow(nint window);
+
+	[LibraryImport("user32.dll")]
+	[DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+	private static partial int EnableWindow(nint window, int enable);
+
+	[LibraryImport("user32.dll")]
+	[DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+	private static partial int IsWindow(nint window);
+
+	[LibraryImport("user32.dll", EntryPoint = "GetMessageW")]
+	[DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+	private static partial int GetMessage(out Message message, nint window, uint min, uint max);
+
+	[LibraryImport("user32.dll")]
+	[DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+	private static partial int TranslateMessage(in Message message);
+
+	[LibraryImport("user32.dll", EntryPoint = "DispatchMessageW")]
+	[DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+	private static partial nint DispatchMessage(in Message message);
+
+	[LibraryImport("user32.dll", EntryPoint = "IsDialogMessageW")]
+	[DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+	private static partial int IsDialogMessage(nint dialog, in Message message);
+
+	[LibraryImport("user32.dll", EntryPoint = "LoadCursorW")]
+	[DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+	private static partial nint LoadCursor(nint instance, nint cursorName);
+
+	[LibraryImport("gdi32.dll")]
+	[DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+	private static partial nint GetStockObject(int objectId);
+
+	private static unsafe void AddComboItems<T>(nint dialog, int id, string[] names, T[] values, T selected) where T : struct, Enum
+	{
+		const uint CB_ADDSTRING = 0x0143;
+		const uint CB_SETCURSEL = 0x014E;
+		var combo = GetDlgItem(dialog, id);
+		for (var i = 0; i < values.Length; ++i)
+		{
+			fixed (char* name = names[i])
+			{
+				_ = SendMessage(combo, CB_ADDSTRING, 0, (nint)name);
+			}
+
+			if (values[i].Equals(selected))
+			{
+				_ = SendMessage(combo, CB_SETCURSEL, i, 0);
+			}
+		}
+	}
+
+	[UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
+	private static nint ConfigurationWindowProc(nint window, uint message, nint wParam, nint lParam)
+	{
+		try
+		{
+			return ConfigurationWindowProcCore(window, message, wParam, lParam);
+		}
+#pragma warning disable CA1031 // Do not catch general exception types
+		catch (Exception ex)
+#pragma warning restore CA1031 // Do not catch general exception types
+		{
+			// Never let an exception cross into user32.
+			Logger?.Err(ex.ToString());
+			_ = DestroyWindow(window);
+			return 0;
+		}
+	}
+
+	private static nint ConfigurationWindowProcCore(nint window, uint message, nint wParam, nint lParam)
+	{
+		const uint WM_COMMAND = 0x0111;
+		const uint WM_CLOSE = 0x0010;
+		const uint CB_GETCURSEL = 0x0147;
+		const uint BM_GETCHECK = 0x00F0;
+		const int IDOK = 1;
+		const int IDCANCEL = 2;
+
+		switch (message)
+		{
+			case WM_COMMAND:
+				switch ((int)(wParam & 0xFFFF))
+				{
+					case IDOK:
+						var videoIndex = (int)SendMessage(GetDlgItem(window, VideoQualityComboId), CB_GETCURSEL, 0, 0);
+						if (videoIndex >= 0 && videoIndex < VideoQualities.Length)
+						{
+							VideoQuality = VideoQualities[videoIndex];
+						}
+
+						var audioIndex = (int)SendMessage(GetDlgItem(window, AudioQualityComboId), CB_GETCURSEL, 0, 0);
+						if (audioIndex >= 0 && audioIndex < AudioQualities.Length)
+						{
+							AudioQuality = AudioQualities[audioIndex];
+						}
+
+						HardwareAcceleration = SendMessage(GetDlgItem(window, HardwareAccelerationCheckId), BM_GETCHECK, 0, 0) != 0;
+						_ = DestroyWindow(window);
+						return 0;
+					case IDCANCEL:
+						_ = DestroyWindow(window);
+						return 0;
+					default:
+						return DefWindowProc(window, message, wParam, lParam);
+				}
+			case WM_CLOSE:
+				_ = DestroyWindow(window);
+				return 0;
+			default:
+				return DefWindowProc(window, message, wParam, lParam);
+		}
+	}
+
+	private static bool ConfigurationClassRegistered { get; set; }
+
+	// A plain window with child controls and its own modal loop.
+	// DialogBoxIndirectParam with an in-memory template returned -1
+	// and then faulted inside user32, so the template path is avoided.
+	[UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
+	private static unsafe bool OpenOutputConfiguration(nint hwnd, nint dllHinst)
+	{
+		const uint WS_POPUP = 0x80000000;
+		const uint WS_VISIBLE = 0x10000000;
+		const uint WS_CAPTION = 0x00C00000;
+		const uint WS_SYSMENU = 0x00080000;
+		const uint WS_CHILD = 0x40000000;
+		const uint WS_TABSTOP = 0x00010000;
+		const uint WS_VSCROLL = 0x00200000;
+		const uint WS_EX_DLGMODALFRAME = 0x00000001;
+		const uint CBS_DROPDOWNLIST = 0x00000003;
+		const uint BS_AUTOCHECKBOX = 0x00000003;
+		const uint BS_DEFPUSHBUTTON = 0x00000001;
+		const uint WM_SETFONT = 0x0030;
+		const uint BM_SETCHECK = 0x00F1;
+		const int CW_USEDEFAULT = unchecked((int)0x80000000);
+		const int DEFAULT_GUI_FONT = 17;
+		const int COLOR_WINDOW = 5;
+
+		try
+		{
+			if (!ConfigurationClassRegistered)
+			{
+				fixed (char* className = "WinRTOutputConfiguration")
+				{
+					var windowClass = new WindowClassEx
+					{
+						Size = (uint)sizeof(WindowClassEx),
+						WindowProc = (nint)(delegate* unmanaged[Stdcall]<nint, uint, nint, nint, nint>)&ConfigurationWindowProc,
+						Instance = dllHinst,
+						Cursor = LoadCursor(0, 32512), // IDC_ARROW
+						Background = COLOR_WINDOW + 1,
+						ClassName = (nint)className,
+					};
+					if (RegisterClassEx(in windowClass) == 0)
+					{
+						Logger?.Err($"RegisterClassEx failed: {Marshal.GetLastPInvokeError()}");
+						return false;
+					}
+				}
+
+				ConfigurationClassRegistered = true;
+			}
+
+			var dialog = CreateWindowEx(
+				WS_EX_DLGMODALFRAME, "WinRTOutputConfiguration", "WinRTOutput 設定",
+				WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
+				CW_USEDEFAULT, CW_USEDEFAULT, 460, 240, hwnd, 0, dllHinst, 0);
+			if (dialog == 0)
+			{
+				Logger?.Err($"CreateWindowEx failed: {Marshal.GetLastPInvokeError()}");
+				return false;
+			}
+
+			var font = GetStockObject(DEFAULT_GUI_FONT);
+
+			void Control(string className, string text, uint style, int x, int y, int width, int height, int id)
+			{
+				var control = CreateWindowEx(
+					0, className, text, style | WS_CHILD | WS_VISIBLE,
+					x, y, width, height, dialog, id, dllHinst, 0);
+				_ = SendMessage(control, WM_SETFONT, font, 1);
+			}
+
+			Control("STATIC", "映像品質", 0, 20, 20, 120, 24, -1);
+			Control("COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 160, 16, 240, 200, VideoQualityComboId);
+			Control("STATIC", "音声品質", 0, 20, 64, 120, 24, -1);
+			Control("COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 160, 60, 240, 200, AudioQualityComboId);
+			Control("BUTTON", "ハードウェアアクセラレーション", BS_AUTOCHECKBOX | WS_TABSTOP, 20, 108, 360, 24, HardwareAccelerationCheckId);
+			Control("BUTTON", "OK", BS_DEFPUSHBUTTON | WS_TABSTOP, 180, 168, 100, 28, 1);
+			Control("BUTTON", "キャンセル", WS_TABSTOP, 300, 168, 100, 28, 2);
+
+			AddComboItems(dialog, VideoQualityComboId, VideoQualityNames, VideoQualities, VideoQuality);
+			AddComboItems(dialog, AudioQualityComboId, AudioQualityNames, AudioQualities, AudioQuality);
+			_ = SendMessage(GetDlgItem(dialog, HardwareAccelerationCheckId), BM_SETCHECK, HardwareAcceleration ? 1 : 0, 0);
+
+			_ = EnableWindow(hwnd, 0);
+			try
+			{
+				while (IsWindow(dialog) != 0 && GetMessage(out var message, 0, 0, 0) > 0)
+				{
+					if (IsDialogMessage(dialog, in message) == 0)
+					{
+						_ = TranslateMessage(in message);
+						_ = DispatchMessage(in message);
+					}
+				}
+			}
+			finally
+			{
+				_ = EnableWindow(hwnd, 1);
+			}
+
+			return true;
+		}
+#pragma warning disable CA1031 // Do not catch general exception types
+		catch (Exception ex)
+#pragma warning restore CA1031 // Do not catch general exception types
+		{
+			Logger?.Err(ex.ToString());
+			return false;
+		}
+	}
 
 	[UnmanagedCallersOnly(EntryPoint = "UninitializePlugin", CallConvs = [typeof(CallConvStdcall)])]
 	private static unsafe void UninitializePlugin()
@@ -447,7 +816,7 @@ static partial class Output
 			// null on purpose, and uninitialized memory would hand AviUtl2
 			// garbage pointers to call.
 			PluginTable = (OutputPluginTable*)NativeMemory.AllocZeroed(1, (nuint)sizeof(OutputPluginTable));
-			PluginTable->flags = (1 << 0) | (1 << 1);
+			PluginTable->flags = (1 << 0) | (1 << 1) | (1 << 3); // video, audio, project config
 			PluginTable->pluginName = StringPointer.DangerousAllocateStringPointer("WinRTOutput");
 			PluginTable->fileFilters = StringPointer.DangerousAllocateStringPointer("MP4 (*.mp4)\0*.mp4\0WMV (*.wmv)\0*.wmv\0AVI (*.avi)\0*.avi\0M4A (*.m4a)\0*.m4a\0MP3 (*.mp3)\0*.mp3\0WMA (*.wma)\0*.wma\0WAV (*.wav)\0*.wav\0FLAC (*.flac)\0*.flac\0");
 			PluginTable->pluginDescription = StringPointer.DangerousAllocateStringPointer("WinRTOutput");
