@@ -40,6 +40,15 @@ internal static class OutputConfiguration
 		return ConfigurationText;
 	}
 
+	internal static void FreeConfigurationText()
+	{
+		if (ConfigurationText != 0)
+		{
+			StringPointer.DangerousFreeStringPointer(ConfigurationText);
+			ConfigurationText = 0;
+		}
+	}
+
 	// Settings, persisted in the project file. The defaults match the
 	// values that were hard-coded before the dialog existed.
 	internal static VideoEncodingQuality VideoQuality { get; private set; } = VideoEncodingQuality.HD1080p;

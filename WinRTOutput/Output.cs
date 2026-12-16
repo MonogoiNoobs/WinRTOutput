@@ -256,10 +256,15 @@ static partial class Output
 	[UnmanagedCallersOnly(EntryPoint = "UninitializePlugin", CallConvs = [typeof(CallConvStdcall)])]
 	private static unsafe void UninitializePlugin()
 	{
-		StringPointer.DangerousFreeStringPointer(PluginTable->PluginName);
-		StringPointer.DangerousFreeStringPointer(PluginTable->FileFilters);
-		StringPointer.DangerousFreeStringPointer(PluginTable->PluginDescription);
-		NativeMemory.Free(PluginTable);
+		OutputConfiguration.FreeConfigurationText();
+		if (PluginTable is not null)
+		{
+			StringPointer.DangerousFreeStringPointer(PluginTable->PluginName);
+			StringPointer.DangerousFreeStringPointer(PluginTable->FileFilters);
+			StringPointer.DangerousFreeStringPointer(PluginTable->PluginDescription);
+			NativeMemory.Free(PluginTable);
+			PluginTable = null;
+		}
 	}
 	[UnmanagedCallersOnly(EntryPoint = "InitializeLogger", CallConvs = [typeof(CallConvStdcall)])]
 	private static void InitializeLogger(nint pointer) => Logger = new Logging(pointer);

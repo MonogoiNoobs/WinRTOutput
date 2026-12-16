@@ -38,29 +38,32 @@ internal sealed unsafe class Logging(in nint pointer)
 	}
 	private Logger* LoggerPtr { get; } = (Logger*)pointer;
 
-	internal void Log(in string message)
+	// logger2.h: log output is limited to 1024 characters. Truncate here
+	// so a long exception string is cut at a known boundary instead of
+	// relying on the host to clip it.
+	private const int MaxMessageLength = 1024;
+
+	private unsafe void Emit(delegate* unmanaged[Stdcall]<Logger*, nint, void> write, in string message)
 	{
-		using var messagePtr = new StringPointer(message);
-		LoggerPtr->Log(LoggerPtr, messagePtr.DangerousGetHandle());
+		var text = message;
+		if (text.Length > MaxMessageLength)
+		{
+			var length = MaxMessageLength;
+			if (char.IsHighSurrogate(text[length - 1]))
+			{
+				--length;
+			}
+
+			text = text[..length];
+		}
+
+		using var messagePtr = new StringPointer(text);
+		write(LoggerPtr, messagePtr.DangerousGetHandle());
 	}
-	internal void Info(in string message)
-	{
-		using var messagePtr = new StringPointer(message);
-		LoggerPtr->Info(LoggerPtr, messagePtr.DangerousGetHandle());
-	}
-	internal void Warn(in string message)
-	{
-		using var messagePtr = new StringPointer(message);
-		LoggerPtr->Warn(LoggerPtr, messagePtr.DangerousGetHandle());
-	}
-	internal void Error(in string message)
-	{
-		using var messagePtr = new StringPointer(message);
-		LoggerPtr->Error(LoggerPtr, messagePtr.DangerousGetHandle());
-	}
-	internal void Verbose(in string message)
-	{
-		using var messagePtr = new StringPointer(message);
-		LoggerPtr->Verbose(LoggerPtr, messagePtr.DangerousGetHandle());
-	}
+
+	internal void Log(in string message) => Emit(LoggerPtr->Log, message);
+	internal void Info(in string message) => Emit(LoggerPtr->Info, message);
+	internal void Warn(in string message) => Emit(LoggerPtr->Warn, message);
+	internal void Error(in string message) => Emit(LoggerPtr->Error, message);
+	internal void Verbose(in string message) => Emit(LoggerPtr->Verbose, message);
 }
