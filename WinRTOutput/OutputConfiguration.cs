@@ -32,10 +32,10 @@ internal static class OutputConfiguration
 	{
 		if (ConfigurationText != 0)
 		{
-			StringPointer.DangerousFreeStringPointer(ConfigurationText);
+			StringPointer.Free(ConfigurationText);
 		}
 
-		ConfigurationText = StringPointer.DangerousAllocateStringPointer(
+		ConfigurationText = StringPointer.Alloc(
 			$"{VideoQuality}, audio q={AudioQuality}, MP4={Mp4Codec}, M4A={M4aCodec}, {(IsHardwareAccelerationEnabled ? "hardware" : "software")}");
 		return ConfigurationText;
 	}
@@ -44,7 +44,7 @@ internal static class OutputConfiguration
 	{
 		if (ConfigurationText != 0)
 		{
-			StringPointer.DangerousFreeStringPointer(ConfigurationText);
+			StringPointer.Free(ConfigurationText);
 			ConfigurationText = 0;
 		}
 	}

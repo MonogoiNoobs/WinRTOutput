@@ -1,13 +1,17 @@
-using Microsoft.Win32.SafeHandles;
 using System.Runtime.InteropServices;
 
 namespace WinRTOutput;
 
-internal sealed unsafe class StringPointer : SafeHandleZeroOrMinusOneIsInvalid
+// Long-lived LPCWSTR strings for the host (plugin name, file filters,
+// configuration text). Marshal.StringToHGlobalUni would do the same job,
+// but AllocHGlobal is a legacy allocator that Microsoft reserves for
+// Win32 APIs that specifically require it, so this stays on NativeMemory.
+// The caller owns the returned pointer and must pass it to Free.
+internal static unsafe class StringPointer
 {
-	internal static nint DangerousAllocateStringPointer(string text)
+	internal static nint Alloc(string text)
 	{
-		var result = (nint)NativeMemory.AlignedAlloc((nuint)(sizeof(char) * (text.Length + 1)), 32);
+		var result = (nint)NativeMemory.Alloc((nuint)(sizeof(char) * (text.Length + 1)));
 		fixed (char* source = text)
 		{
 			NativeMemory.Copy(source, (char*)result, (nuint)text.Length * sizeof(char));
@@ -16,13 +20,7 @@ internal sealed unsafe class StringPointer : SafeHandleZeroOrMinusOneIsInvalid
 		((char*)result)[text.Length] = '\0';
 		return result;
 	}
-	internal static void DangerousFreeStringPointer(nint pointer) => NativeMemory.AlignedFree((void*)pointer);
-	internal StringPointer(string text) : base(true) => handle = DangerousAllocateStringPointer(text);
-	protected override bool ReleaseHandle()
-	{
-		DangerousFreeStringPointer(handle);
-		return true;
-	}
+	internal static void Free(nint pointer) => NativeMemory.Free((void*)pointer);
 }
 
 internal sealed unsafe class Logging(nint pointer)
@@ -40,25 +38,25 @@ internal sealed unsafe class Logging(nint pointer)
 
 	// logger2.h: log output is limited to 1024 characters. Truncate here
 	// so a long exception string is cut at a known boundary instead of
-	// relying on the host to clip it.
+	// relying on the host to clip it. At most 1025 chars, so the buffer
+	// lives on the stack and nothing is allocated per message.
 	private const int MaxMessageLength = 1024;
 
-	private unsafe void Emit(delegate* unmanaged[Stdcall]<Logger*, nint, void> write, string message)
+	private void Emit(delegate* unmanaged[Stdcall]<Logger*, nint, void> write, string message)
 	{
-		var text = message;
-		if (text.Length > MaxMessageLength)
+		var length = Math.Min(message.Length, MaxMessageLength);
+		if (length == MaxMessageLength && char.IsHighSurrogate(message[length - 1]))
 		{
-			var length = MaxMessageLength;
-			if (char.IsHighSurrogate(text[length - 1]))
-			{
-				--length;
-			}
-
-			text = text[..length];
+			--length;
 		}
 
-		using var messagePtr = new StringPointer(text);
-		write(LoggerPtr, messagePtr.DangerousGetHandle());
+		Span<char> buffer = stackalloc char[length + 1];
+		message.AsSpan(0, length).CopyTo(buffer);
+		buffer[length] = '\0';
+		fixed (char* messagePtr = buffer)
+		{
+			write(LoggerPtr, (nint)messagePtr);
+		}
 	}
 
 	internal void Log(string message) => Emit(LoggerPtr->Log, message);

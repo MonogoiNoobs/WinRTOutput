@@ -286,9 +286,9 @@ static partial class Output
 		OutputConfiguration.FreeConfigurationText();
 		if (PluginTable is not null)
 		{
-			StringPointer.DangerousFreeStringPointer(PluginTable->PluginName);
-			StringPointer.DangerousFreeStringPointer(PluginTable->FileFilters);
-			StringPointer.DangerousFreeStringPointer(PluginTable->PluginDescription);
+			StringPointer.Free(PluginTable->PluginName);
+			StringPointer.Free(PluginTable->FileFilters);
+			StringPointer.Free(PluginTable->PluginDescription);
 			NativeMemory.Free(PluginTable);
 			PluginTable = null;
 		}
@@ -306,9 +306,9 @@ static partial class Output
 			// garbage pointers to call.
 			PluginTable = (OutputPluginTable*)NativeMemory.AllocZeroed(1, (nuint)sizeof(OutputPluginTable));
 			PluginTable->Flags = (1 << 0) | (1 << 1) | (1 << 3); // video, audio, project config
-			PluginTable->PluginName = StringPointer.DangerousAllocateStringPointer("WinRT 出力");
-			PluginTable->FileFilters = StringPointer.DangerousAllocateStringPointer("MP4 (*.mp4)\0*.mp4\0WMV (*.wmv)\0*.wmv\0AVI (*.avi)\0*.avi\0M4A (*.m4a)\0*.m4a\0MP3 (*.mp3)\0*.mp3\0WMA (*.wma)\0*.wma\0WAV (*.wav)\0*.wav\0FLAC (*.flac)\0*.flac\0");
-			PluginTable->PluginDescription = StringPointer.DangerousAllocateStringPointer("WinRTOutput.auo2 (github.com/MonogoiNoobs)");
+			PluginTable->PluginName = StringPointer.Alloc("WinRT 出力");
+			PluginTable->FileFilters = StringPointer.Alloc("MP4 (*.mp4)\0*.mp4\0WMV (*.wmv)\0*.wmv\0AVI (*.avi)\0*.avi\0M4A (*.m4a)\0*.m4a\0MP3 (*.mp3)\0*.mp3\0WMA (*.wma)\0*.wma\0WAV (*.wav)\0*.wav\0FLAC (*.flac)\0*.flac\0");
+			PluginTable->PluginDescription = StringPointer.Alloc("WinRTOutput.auo2 (github.com/MonogoiNoobs)");
 			PluginTable->Output = &OutputFile;
 			PluginTable->OpenOutputConfiguration = &OutputConfiguration.OpenOutputConfiguration;
 			PluginTable->GetConfigurationText = &OutputConfiguration.GetConfigurationText;
