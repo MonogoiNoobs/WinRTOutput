@@ -12,7 +12,6 @@ GetMessage
 TranslateMessage
 DispatchMessage
 IsDialogMessage
-LoadCursor
 GetStockObject
 GetSysColorBrush
 WM_COMMAND
@@ -25,3 +24,9 @@ BM_GETCHECK
 BM_SETCHECK
 IDC_ARROW
 SYS_COLOR_INDEX
+LoadImage
+MESSAGEBOX_RESULT
+CBS_DROPDOWNLIST
+BS_AUTOCHECKBOX
+BS_DEFPUSHBUTTON
+CW_USEDEFAULT

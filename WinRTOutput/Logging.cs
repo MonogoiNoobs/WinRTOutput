@@ -5,7 +5,7 @@ namespace WinRTOutput;
 
 internal sealed unsafe class StringPointer : SafeHandleZeroOrMinusOneIsInvalid
 {
-	internal static nint DangerousAllocateStringPointer(in string text)
+	internal static nint DangerousAllocateStringPointer(string text)
 	{
 		var result = (nint)NativeMemory.AlignedAlloc((nuint)(sizeof(char) * (text.Length + 1)), 32);
 		fixed (char* source = text)
@@ -16,8 +16,8 @@ internal sealed unsafe class StringPointer : SafeHandleZeroOrMinusOneIsInvalid
 		((char*)result)[text.Length] = '\0';
 		return result;
 	}
-	internal static void DangerousFreeStringPointer(in nint pointer) => NativeMemory.AlignedFree((void*)pointer);
-	internal StringPointer(in string text) : base(true) => handle = DangerousAllocateStringPointer(in text);
+	internal static void DangerousFreeStringPointer(nint pointer) => NativeMemory.AlignedFree((void*)pointer);
+	internal StringPointer(string text) : base(true) => handle = DangerousAllocateStringPointer(text);
 	protected override bool ReleaseHandle()
 	{
 		DangerousFreeStringPointer(handle);
@@ -25,7 +25,7 @@ internal sealed unsafe class StringPointer : SafeHandleZeroOrMinusOneIsInvalid
 	}
 }
 
-internal sealed unsafe class Logging(in nint pointer)
+internal sealed unsafe class Logging(nint pointer)
 {
 	[StructLayout(LayoutKind.Sequential, CharSet = CharSet.Auto)]
 	private readonly ref struct Logger
@@ -43,7 +43,7 @@ internal sealed unsafe class Logging(in nint pointer)
 	// relying on the host to clip it.
 	private const int MaxMessageLength = 1024;
 
-	private unsafe void Emit(delegate* unmanaged[Stdcall]<Logger*, nint, void> write, in string message)
+	private unsafe void Emit(delegate* unmanaged[Stdcall]<Logger*, nint, void> write, string message)
 	{
 		var text = message;
 		if (text.Length > MaxMessageLength)
@@ -61,9 +61,9 @@ internal sealed unsafe class Logging(in nint pointer)
 		write(LoggerPtr, messagePtr.DangerousGetHandle());
 	}
 
-	internal void Log(in string message) => Emit(LoggerPtr->Log, message);
-	internal void Info(in string message) => Emit(LoggerPtr->Info, message);
-	internal void Warn(in string message) => Emit(LoggerPtr->Warn, message);
-	internal void Error(in string message) => Emit(LoggerPtr->Error, message);
-	internal void Verbose(in string message) => Emit(LoggerPtr->Verbose, message);
+	internal void Log(string message) => Emit(LoggerPtr->Log, message);
+	internal void Info(string message) => Emit(LoggerPtr->Info, message);
+	internal void Warn(string message) => Emit(LoggerPtr->Warn, message);
+	internal void Error(string message) => Emit(LoggerPtr->Error, message);
+	internal void Verbose(string message) => Emit(LoggerPtr->Verbose, message);
 }

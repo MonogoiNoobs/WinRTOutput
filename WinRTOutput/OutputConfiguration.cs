@@ -197,15 +197,12 @@ internal static class OutputConfiguration
 
 	private static LRESULT ConfigurationWindowProcCore(HWND window, uint message, WPARAM wParam, LPARAM lParam)
 	{
-		const int IDOK = 1;
-		const int IDCANCEL = 2;
-
 		switch (message)
 		{
 			case PInvoke.WM_COMMAND:
-				switch ((int)(wParam.Value & 0xFFFF))
+				switch ((MESSAGEBOX_RESULT)(wParam.Value & 0xFFFF))
 				{
-					case IDOK:
+					case MESSAGEBOX_RESULT.IDOK:
 						var videoIndex = (int)PInvoke.SendMessage(PInvoke.GetDlgItem(window, VideoQualityComboId), PInvoke.CB_GETCURSEL, default, default).Value;
 						if (videoIndex >= 0 && videoIndex < VideoQualities.Length)
 						{
@@ -233,7 +230,7 @@ internal static class OutputConfiguration
 						}
 						_ = PInvoke.DestroyWindow(window);
 						return default;
-					case IDCANCEL:
+					case MESSAGEBOX_RESULT.IDCANCEL:
 						_ = PInvoke.DestroyWindow(window);
 						return default;
 					default:
@@ -255,11 +252,6 @@ internal static class OutputConfiguration
 	[UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
 	internal static unsafe bool OpenOutputConfiguration(nint hwnd, nint dllInstance)
 	{
-		const uint CBS_DROPDOWNLIST = 0x00000003;
-		const uint BS_AUTOCHECKBOX = 0x00000003;
-		const uint BS_DEFPUSHBUTTON = 0x00000001;
-		const int CW_USEDEFAULT = unchecked((int)0x80000000);
-
 		try
 		{
 			var parent = new HWND((void*)hwnd);
@@ -274,7 +266,7 @@ internal static class OutputConfiguration
 						cbSize = (uint)sizeof(WNDCLASSEXW),
 						lpfnWndProc = &ConfigurationWindowProc,
 						hInstance = instance,
-						hCursor = PInvoke.LoadCursor(default, PInvoke.IDC_ARROW),
+						hCursor = new HCURSOR(PInvoke.LoadImage(default, PInvoke.IDC_ARROW, GDI_IMAGE_TYPE.IMAGE_CURSOR, 0, 0, IMAGE_FLAGS.LR_SHARED).Value),
 						hbrBackground = PInvoke.GetSysColorBrush(SYS_COLOR_INDEX.COLOR_WINDOW),
 						lpszClassName = className,
 					};
@@ -295,7 +287,7 @@ internal static class OutputConfiguration
 				dialog = PInvoke.CreateWindowEx(
 					WINDOW_EX_STYLE.WS_EX_DLGMODALFRAME, className, title,
 					WINDOW_STYLE.WS_POPUP | WINDOW_STYLE.WS_CAPTION | WINDOW_STYLE.WS_SYSMENU | WINDOW_STYLE.WS_VISIBLE,
-					CW_USEDEFAULT, CW_USEDEFAULT, 460, 340, parent, default, instance, null);
+					PInvoke.CW_USEDEFAULT, PInvoke.CW_USEDEFAULT, 460, 340, parent, default, instance, null);
 			}
 
 			if (dialog.IsNull)
@@ -321,16 +313,16 @@ internal static class OutputConfiguration
 			}
 
 			Control("STATIC", "映像品質", default, 20, 20, 120, 24, -1);
-			Control("COMBOBOX", "", (WINDOW_STYLE)CBS_DROPDOWNLIST | WINDOW_STYLE.WS_VSCROLL | WINDOW_STYLE.WS_TABSTOP, 160, 16, 240, 200, VideoQualityComboId);
+			Control("COMBOBOX", "", (WINDOW_STYLE)PInvoke.CBS_DROPDOWNLIST | WINDOW_STYLE.WS_VSCROLL | WINDOW_STYLE.WS_TABSTOP, 160, 16, 240, 200, VideoQualityComboId);
 			Control("STATIC", "音声品質", default, 20, 64, 120, 24, -1);
-			Control("COMBOBOX", "", (WINDOW_STYLE)CBS_DROPDOWNLIST | WINDOW_STYLE.WS_VSCROLL | WINDOW_STYLE.WS_TABSTOP, 160, 60, 240, 200, AudioQualityComboId);
+			Control("COMBOBOX", "", (WINDOW_STYLE)PInvoke.CBS_DROPDOWNLIST | WINDOW_STYLE.WS_VSCROLL | WINDOW_STYLE.WS_TABSTOP, 160, 60, 240, 200, AudioQualityComboId);
 			Control("STATIC", "MP4 形式", default, 20, 108, 120, 24, -1);
-			Control("COMBOBOX", "", (WINDOW_STYLE)CBS_DROPDOWNLIST | WINDOW_STYLE.WS_VSCROLL | WINDOW_STYLE.WS_TABSTOP, 160, 104, 240, 200, Mp4CodecComboId);
+			Control("COMBOBOX", "", (WINDOW_STYLE)PInvoke.CBS_DROPDOWNLIST | WINDOW_STYLE.WS_VSCROLL | WINDOW_STYLE.WS_TABSTOP, 160, 104, 240, 200, Mp4CodecComboId);
 			Control("STATIC", "M4A 形式", default, 20, 152, 120, 24, -1);
-			Control("COMBOBOX", "", (WINDOW_STYLE)CBS_DROPDOWNLIST | WINDOW_STYLE.WS_VSCROLL | WINDOW_STYLE.WS_TABSTOP, 160, 148, 240, 200, M4aCodecComboId);
-			Control("BUTTON", "ハードウェア アクセラレーション", (WINDOW_STYLE)BS_AUTOCHECKBOX | WINDOW_STYLE.WS_TABSTOP, 20, 196, 360, 24, HardwareAccelerationCheckId);
-			Control("BUTTON", "OK", (WINDOW_STYLE)BS_DEFPUSHBUTTON | WINDOW_STYLE.WS_TABSTOP, 180, 256, 100, 28, 1);
-			Control("BUTTON", "キャンセル", WINDOW_STYLE.WS_TABSTOP, 300, 256, 100, 28, 2);
+			Control("COMBOBOX", "", (WINDOW_STYLE)PInvoke.CBS_DROPDOWNLIST | WINDOW_STYLE.WS_VSCROLL | WINDOW_STYLE.WS_TABSTOP, 160, 148, 240, 200, M4aCodecComboId);
+			Control("BUTTON", "ハードウェア アクセラレーション", (WINDOW_STYLE)PInvoke.BS_AUTOCHECKBOX | WINDOW_STYLE.WS_TABSTOP, 20, 196, 360, 24, HardwareAccelerationCheckId);
+			Control("BUTTON", "OK", (WINDOW_STYLE)PInvoke.BS_DEFPUSHBUTTON | WINDOW_STYLE.WS_TABSTOP, 180, 256, 100, 28, (int)MESSAGEBOX_RESULT.IDOK);
+			Control("BUTTON", "キャンセル", WINDOW_STYLE.WS_TABSTOP, 300, 256, 100, 28, (int)MESSAGEBOX_RESULT.IDCANCEL);
 
 			AddComboItems(dialog, VideoQualityComboId, VideoQualityNames, VideoQualities, VideoQuality);
 			AddComboItems(dialog, AudioQualityComboId, AudioQualityNames, AudioQualities, AudioQuality);
