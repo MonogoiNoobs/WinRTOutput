@@ -1,30 +1,19 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Shion Yorigami
+
 using System.Runtime.InteropServices;
 
 namespace WinRTOutput;
 
-// Long-lived LPCWSTR strings for the host (plugin name, file filters,
-// configuration text). Marshal.StringToHGlobalUni would do the same job,
-// but AllocHGlobal is a legacy allocator that Microsoft reserves for
-// Win32 APIs that specifically require it, so this stays on NativeMemory.
-// The caller owns the returned pointer and must pass it to Free.
-internal static unsafe class StringPointer
-{
-	internal static nint Alloc(string text)
-	{
-		var result = (nint)NativeMemory.Alloc((nuint)(sizeof(char) * (text.Length + 1)));
-		fixed (char* source = text)
-		{
-			NativeMemory.Copy(source, (char*)result, (nuint)text.Length * sizeof(char));
-		}
-
-		((char*)result)[text.Length] = '\0';
-		return result;
-	}
-	internal static void Free(nint pointer) => NativeMemory.Free((void*)pointer);
-}
-
+/// <summary>
+/// Writes log messages through the host logger (logger2.h).
+/// </summary>
+/// <param name="pointer">Pointer to the host LOG_HANDLE.</param>
 internal sealed unsafe class Logging(nint pointer)
 {
+	/// <summary>
+	/// Mirror of the host LOG_HANDLE function table.
+	/// </summary>
 	[StructLayout(LayoutKind.Sequential, CharSet = CharSet.Auto)]
 	private readonly ref struct Logger
 	{
@@ -36,12 +25,19 @@ internal sealed unsafe class Logging(nint pointer)
 	}
 	private Logger* LoggerPtr { get; } = (Logger*)pointer;
 
-	// logger2.h: log output is limited to 1024 characters. Truncate here
-	// so a long exception string is cut at a known boundary instead of
-	// relying on the host to clip it. At most 1025 chars, so the buffer
-	// lives on the stack and nothing is allocated per message.
 	private const int MaxMessageLength = 1024;
 
+	/// <summary>
+	/// Sends one message through the given host log function.
+	/// </summary>
+	/// <remarks>
+	/// logger2.h limits log output to 1024 characters. The message is truncated here
+	/// so a long exception string is cut at a known boundary instead of relying on
+	/// the host to clip it. At most 1025 chars, so the buffer lives on the stack and
+	/// nothing is allocated per message.
+	/// </remarks>
+	/// <param name="write">The host log function for the message level.</param>
+	/// <param name="message">The message to send.</param>
 	private void Emit(delegate* unmanaged[Stdcall]<Logger*, nint, void> write, string message)
 	{
 		var length = Math.Min(message.Length, MaxMessageLength);
@@ -59,9 +55,29 @@ internal sealed unsafe class Logging(nint pointer)
 		}
 	}
 
+	/// <summary>
+	/// Sends a log message to the host log.
+	/// </summary>
+	/// <param name="message">The message to send.</param>
 	internal void Log(string message) => Emit(LoggerPtr->Log, message);
+	/// <summary>
+	/// Sends a info message to the host log.
+	/// </summary>
+	/// <param name="message">The message to send.</param>
 	internal void Info(string message) => Emit(LoggerPtr->Info, message);
+	/// <summary>
+	/// Sends a warn message to the host log.
+	/// </summary>
+	/// <param name="message">The message to send.</param>
 	internal void Warn(string message) => Emit(LoggerPtr->Warn, message);
+	/// <summary>
+	/// Sends a error message to the host log.
+	/// </summary>
+	/// <param name="message">The message to send.</param>
 	internal void Error(string message) => Emit(LoggerPtr->Error, message);
+	/// <summary>
+	/// Sends a verbose message to the host log.
+	/// </summary>
+	/// <param name="message">The message to send.</param>
 	internal void Verbose(string message) => Emit(LoggerPtr->Verbose, message);
 }

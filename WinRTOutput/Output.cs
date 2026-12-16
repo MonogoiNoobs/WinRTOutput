@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Shion Yorigami
+
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Windows.Media.Core;
@@ -10,8 +13,14 @@ using Windows.Win32.System.WinRT;
 
 namespace WinRTOutput;
 
+/// <summary>
+/// The AviUtl2 output plugin entry points and the transcode pipeline.
+/// </summary>
 static partial class Output
 {
+	/// <summary>
+	/// Mirror of the host OUTPUT_INFO: the output request and the callbacks that supply frames and samples.
+	/// </summary>
 	[StructLayout(LayoutKind.Sequential, CharSet = CharSet.Auto)]
 	internal readonly unsafe struct OutputInfo
 	{
@@ -29,10 +38,15 @@ static partial class Output
 		internal readonly delegate* unmanaged[Stdcall]<int, int, void> SetEstimatedTimeOfCompletion;
 		internal readonly delegate* unmanaged[Stdcall]<int, int, void> SetBufferCacheSize;
 
-		// OUTPUT_INFO flags: FLAG_VIDEO = 1, FLAG_AUDIO = 2.
+		/// <summary>
+		/// Whether the input has audio data (OUTPUT_INFO FLAG_AUDIO).
+		/// </summary>
 		internal bool HasAudio => (Flags & 2) != 0;
 	}
 
+	/// <summary>
+	/// Mirror of the host OUTPUT_PLUGIN_TABLE handed back by GetOutputPluginTable.
+	/// </summary>
 	[StructLayout(LayoutKind.Sequential, CharSet = CharSet.Auto)]
 	private unsafe struct OutputPluginTable
 	{
@@ -47,18 +61,33 @@ static partial class Output
 		internal delegate* unmanaged[Stdcall]<nint, bool> SaveProjectConfiguration;
 	}
 
+	/// <summary>
+	/// The host logger, set by InitializeLogger; null until the host provides one.
+	/// </summary>
 	internal static Logging? Logger { get; private set; }
 	private static unsafe OutputPluginTable* PluginTable { get; set; }
 
-	// The plugin entry point is synchronous and cannot be async. Blocking this
-	// thread is expected; what must not be blocked is the thread that owns the
-	// WinRT objects and receives MediaStreamSource events. So the whole WinRT
-	// pipeline (object creation included) runs on one dedicated MTA thread
-	// with no SynchronizationContext, and this thread only joins it.
+	/// <summary>
+	/// Plugin entry point (func_output): writes the requested output and reports success.
+	/// </summary>
+	/// <remarks>
+	/// The entry point is synchronous and cannot be async. Blocking this thread is
+	/// expected; what must not be blocked is the thread that owns the WinRT objects
+	/// and receives MediaStreamSource events. So the whole WinRT pipeline (object
+	/// creation included) runs on one dedicated MTA thread with no
+	/// SynchronizationContext, and this thread only joins it.
+	/// </remarks>
+	/// <param name="ptr">Pointer to the host OUTPUT_INFO.</param>
+	/// <returns>True when the output was written.</returns>
 	[UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
 	private static bool OutputFile(nint ptr) => OutputFileCore(ptr);
 
-	private static bool OutputFileCore(in nint ptr)
+	/// <summary>
+	/// Runs the transcode on a dedicated MTA thread and joins it; no exception crosses into the host.
+	/// </summary>
+	/// <param name="ptr">Pointer to the host OUTPUT_INFO.</param>
+	/// <returns>True when the output was written.</returns>
+	private static bool OutputFileCore(nint ptr)
 	{
 		try
 		{
@@ -124,6 +153,12 @@ static partial class Output
 		}
 	}
 
+	/// <summary>
+	/// Builds the media stream and profile, transcodes to the destination, and rearranges MP4 output for fast start.
+	/// </summary>
+	/// <param name="outputInfo">The output request from the host.</param>
+	/// <param name="destination">Path of the file to write.</param>
+	/// <returns>True when the output was written.</returns>
 	private static async Task<bool> OutputFileAsync(OutputInfo outputInfo, string destination)
 	{
 		Logger?.Info($"Input: {outputInfo.Width}x{outputInfo.Height} {outputInfo.Rate}/{outputInfo.Scale}fps {outputInfo.FrameCount} frames, audio {outputInfo.AudioRate}Hz {outputInfo.AudioChannelCount}ch {outputInfo.AudioSamplingCount} samples.");
@@ -225,10 +260,35 @@ static partial class Output
 			return false;
 		}
 
+		if (Path.GetExtension(destination).Equals(".MP4", StringComparison.OrdinalIgnoreCase))
+		{
+			Logger?.Info("Rearranging MP4 for fast start...");
+			// The file is rewritten in place, so the transcoder's
+			// stream has to let go of it first.
+			outputDestination.Dispose();
+			try
+			{
+				Mp4FastStart.MakeFastStart(destination);
+			}
+#pragma warning disable CA1031 // Do not catch general exception types
+			catch (Exception ex)
+#pragma warning restore CA1031 // Do not catch general exception types
+			{
+				// The transcoded file is still valid, just not fast
+				// start, so this does not fail the output.
+				Logger?.Error($"Fast start rearrangement failed; keeping the original file. {ex.Message}");
+			}
+		}
+
 		Logger?.Info("Done.");
 		return true;
 	}
 
+	/// <summary>
+	/// Creates the uncompressed PCM audio input descriptor matching the host audio format.
+	/// </summary>
+	/// <param name="outputInfo">The output request carrying the audio rate and channel count.</param>
+	/// <returns>The audio stream descriptor for the MediaStreamSource.</returns>
 	private static AudioStreamDescriptor CreateAudioStreamDescriptor(OutputInfo outputInfo)
 	{
 		Logger?.Info("Configuring audio input...");
@@ -236,9 +296,16 @@ static partial class Output
 		return new AudioStreamDescriptor(inputAudioEncodingProperties);
 	}
 
-	// VP9 and AV1 have no software encoder in Media Foundation, and
-	// the Microsoft Store extensions for them are decode-only, so
-	// those profiles only work on hardware that can encode them.
+	/// <summary>
+	/// Returns a hardware hint to log when an MP4 codec choice is likely to fail on this machine.
+	/// </summary>
+	/// <remarks>
+	/// VP9 and AV1 have no software encoder in Media Foundation, and the Microsoft
+	/// Store extensions for them are decode-only, so those profiles only work on
+	/// hardware that can encode them.
+	/// </remarks>
+	/// <param name="destination">Path of the file being written.</param>
+	/// <returns>The hint text, or null when no hint applies.</returns>
 	private static string? CodecSupportHint(string destination)
 	{
 		if (!Path.GetExtension(destination).Equals(".MP4", StringComparison.OrdinalIgnoreCase))
@@ -254,10 +321,27 @@ static partial class Output
 		};
 	}
 
-	// One profile per extension, except MP4 and M4A, whose codec is
-	// chosen in the configuration: CreateHevc, CreateVp9, and
-	// CreateAv1 are codec profiles in an MP4 container, and
-	// CreateAlac shares .m4a with CreateM4a.
+	/// <summary>
+	/// Creates the H.264 MP4 profile, pinned to the High profile.
+	/// </summary>
+	/// <returns>The profile and its display name for the log.</returns>
+	private static (MediaEncodingProfile Profile, string Name) CreateMp4Profile()
+	{
+		var profile = MediaEncodingProfile.CreateMp4(OutputConfiguration.VideoQuality);
+		profile.Video.ProfileId = H264ProfileIds.High;
+		return (profile, "MP4 (H.264)");
+	}
+
+	/// <summary>
+	/// Picks the encoding profile for the destination extension.
+	/// </summary>
+	/// <remarks>
+	/// One profile per extension, except MP4 and M4A, whose codec is chosen in the
+	/// configuration: CreateHevc, CreateVp9, and CreateAv1 are codec profiles in an
+	/// MP4 container, and CreateAlac shares .m4a with CreateM4a.
+	/// </remarks>
+	/// <param name="destination">Path of the file being written.</param>
+	/// <returns>The profile and its display name for the log.</returns>
 	private static (MediaEncodingProfile Profile, string Name) CreateProfile(string destination) =>
 		Path.GetExtension(destination).ToUpperInvariant() switch
 		{
@@ -266,7 +350,7 @@ static partial class Output
 				Mp4VideoCodec.Hevc => (MediaEncodingProfile.CreateHevc(OutputConfiguration.VideoQuality), "MP4 (HEVC)"),
 				Mp4VideoCodec.Vp9 => (MediaEncodingProfile.CreateVp9(OutputConfiguration.VideoQuality), "MP4 (VP9)"),
 				Mp4VideoCodec.Av1 => (MediaEncodingProfile.CreateAv1(OutputConfiguration.VideoQuality), "MP4 (AV1)"),
-				_ => (MediaEncodingProfile.CreateMp4(OutputConfiguration.VideoQuality), "MP4 (H.264)"),
+				_ => CreateMp4Profile(),
 			},
 			".WMV" => (MediaEncodingProfile.CreateWmv(OutputConfiguration.VideoQuality), "WMV"),
 			".AVI" => (MediaEncodingProfile.CreateAvi(OutputConfiguration.VideoQuality), "AVI"),
@@ -280,6 +364,9 @@ static partial class Output
 			var extension => throw new InvalidOperationException($"Unsupported output extension: {extension}"),
 		};
 
+	/// <summary>
+	/// Plugin entry point: releases the configuration text and the plugin table strings.
+	/// </summary>
 	[UnmanagedCallersOnly(EntryPoint = "UninitializePlugin", CallConvs = [typeof(CallConvStdcall)])]
 	private static unsafe void UninitializePlugin()
 	{
@@ -293,9 +380,17 @@ static partial class Output
 			PluginTable = null;
 		}
 	}
+	/// <summary>
+	/// Plugin entry point: receives the host logger.
+	/// </summary>
+	/// <param name="pointer">Pointer to the host LOG_HANDLE.</param>
 	[UnmanagedCallersOnly(EntryPoint = "InitializeLogger", CallConvs = [typeof(CallConvStdcall)])]
 	private static void InitializeLogger(nint pointer) => Logger = new Logging(pointer);
 
+	/// <summary>
+	/// Plugin entry point: returns the output plugin table, allocating it on first call.
+	/// </summary>
+	/// <returns>Pointer to the OUTPUT_PLUGIN_TABLE mirror, owned by this plugin.</returns>
 	[UnmanagedCallersOnly(EntryPoint = "GetOutputPluginTable", CallConvs = [typeof(CallConvStdcall)])]
 	private static unsafe nint GetOutputPluginTable()
 	{

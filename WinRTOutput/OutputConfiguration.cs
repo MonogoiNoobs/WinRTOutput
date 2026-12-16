@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Shion Yorigami
+
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Windows.Media.MediaProperties;
@@ -8,6 +11,9 @@ using Windows.Win32.UI.WindowsAndMessaging;
 
 namespace WinRTOutput;
 
+/// <summary>
+/// Video codec choices for MP4 output.
+/// </summary>
 internal enum Mp4VideoCodec
 {
 	H264,
@@ -16,17 +22,27 @@ internal enum Mp4VideoCodec
 	Av1,
 }
 
+/// <summary>
+/// Audio codec choices for M4A output.
+/// </summary>
 internal enum M4aAudioCodec
 {
 	Aac,
 	Alac,
 }
 
-// Settings, their project-file persistence, and the configuration dialog.
+/// <summary>
+/// Output settings, their project-file persistence, and the configuration dialog.
+/// </summary>
 internal static class OutputConfiguration
 {
 	private static nint ConfigurationText { get; set; }
 
+	/// <summary>
+	/// Plugin entry point (func_get_config_text): returns a one-line summary of the current settings.
+	/// </summary>
+	/// <remarks>The returned string is owned by this plugin and freed on the next call or at uninitialize.</remarks>
+	/// <returns>Pointer to the null-terminated UTF-16 summary.</returns>
 	[UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
 	internal static nint GetConfigurationText()
 	{
@@ -40,6 +56,9 @@ internal static class OutputConfiguration
 		return ConfigurationText;
 	}
 
+	/// <summary>
+	/// Releases the string last returned by <see cref="GetConfigurationText"/>, if any.
+	/// </summary>
 	internal static void FreeConfigurationText()
 	{
 		if (ConfigurationText != 0)
@@ -49,12 +68,25 @@ internal static class OutputConfiguration
 		}
 	}
 
-	// Settings, persisted in the project file. The defaults match the
-	// values that were hard-coded before the dialog existed.
+	/// <summary>
+	/// Video quality preset; persisted in the project file. Defaults to the value hard-coded before the dialog existed.
+	/// </summary>
 	internal static VideoEncodingQuality VideoQuality { get; private set; } = VideoEncodingQuality.HD1080p;
+	/// <summary>
+	/// Audio quality preset; persisted in the project file.
+	/// </summary>
 	internal static AudioEncodingQuality AudioQuality { get; private set; } = AudioEncodingQuality.High;
+	/// <summary>
+	/// Whether the transcoder may use hardware acceleration; persisted in the project file.
+	/// </summary>
 	internal static bool IsHardwareAccelerationEnabled { get; private set; } = true;
+	/// <summary>
+	/// Video codec for MP4 output; persisted in the project file.
+	/// </summary>
 	internal static Mp4VideoCodec Mp4Codec { get; private set; } = Mp4VideoCodec.H264;
+	/// <summary>
+	/// Audio codec for M4A output; persisted in the project file.
+	/// </summary>
 	internal static M4aAudioCodec M4aCodec { get; private set; } = M4aAudioCodec.Aac;
 
 	private static readonly VideoEncodingQuality[] VideoQualities =
@@ -86,6 +118,9 @@ internal static class OutputConfiguration
 	private static readonly M4aAudioCodec[] M4aCodecs = [M4aAudioCodec.Aac, M4aAudioCodec.Alac];
 	private static readonly string[] M4aCodecNames = ["AAC", "Apple® Lossless"];
 
+	/// <summary>
+	/// Mirror of the host PROJECT_FILE: the parameter string accessors for project persistence.
+	/// </summary>
 	[StructLayout(LayoutKind.Sequential)]
 	private readonly unsafe struct ProjectFile
 	{
@@ -93,6 +128,12 @@ internal static class OutputConfiguration
 		internal readonly delegate* unmanaged[Stdcall]<nint, nint, void> SetParamString;
 	}
 
+	/// <summary>
+	/// Reads one UTF-8 parameter string from the project file.
+	/// </summary>
+	/// <param name="project">The host project file accessors.</param>
+	/// <param name="key">The parameter key.</param>
+	/// <returns>The stored value, or null when the key is absent.</returns>
 	private static unsafe string? GetProjectParam(ProjectFile project, string key)
 	{
 		var keyBytes = System.Text.Encoding.UTF8.GetBytes(key + '\0');
@@ -103,6 +144,12 @@ internal static class OutputConfiguration
 		}
 	}
 
+	/// <summary>
+	/// Writes one UTF-8 parameter string to the project file.
+	/// </summary>
+	/// <param name="project">The host project file accessors.</param>
+	/// <param name="key">The parameter key.</param>
+	/// <param name="value">The value to store.</param>
 	private static unsafe void SetProjectParam(ProjectFile project, string key, string value)
 	{
 		var keyBytes = System.Text.Encoding.UTF8.GetBytes(key + '\0');
@@ -114,6 +161,14 @@ internal static class OutputConfiguration
 		}
 	}
 
+	/// <summary>
+	/// Parses a stored enum value, accepting only values the dialog can produce.
+	/// </summary>
+	/// <typeparam name="T">The enum type of the setting.</typeparam>
+	/// <param name="value">The stored text, or null when absent.</param>
+	/// <param name="values">The acceptable values.</param>
+	/// <param name="fallback">The value kept when parsing fails or the value is not acceptable.</param>
+	/// <returns>The parsed value, or <paramref name="fallback"/>.</returns>
 	private static T ParseQuality<T>(string? value, T[] values, T fallback) where T : struct, Enum
 	{
 		if (int.TryParse(value, System.Globalization.CultureInfo.InvariantCulture, out var parsed))
@@ -130,6 +185,11 @@ internal static class OutputConfiguration
 		return fallback;
 	}
 
+	/// <summary>
+	/// Plugin entry point: loads the settings from the project file, keeping current values for absent keys.
+	/// </summary>
+	/// <param name="project">Pointer to the host PROJECT_FILE.</param>
+	/// <returns>Always true.</returns>
 	[UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
 	internal static bool LoadProjectConfiguration(nint project)
 	{
@@ -142,6 +202,11 @@ internal static class OutputConfiguration
 		return true;
 	}
 
+	/// <summary>
+	/// Plugin entry point: saves the settings to the project file.
+	/// </summary>
+	/// <param name="project">Pointer to the host PROJECT_FILE.</param>
+	/// <returns>Always true.</returns>
 	[UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
 	internal static bool SaveProjectConfiguration(nint project)
 	{
@@ -160,6 +225,15 @@ internal static class OutputConfiguration
 	private const int Mp4CodecComboId = 1004;
 	private const int M4aCodecComboId = 1005;
 
+	/// <summary>
+	/// Fills a combo box with the display names and selects the current value.
+	/// </summary>
+	/// <typeparam name="T">The enum type behind the choices.</typeparam>
+	/// <param name="dialog">The dialog window.</param>
+	/// <param name="id">Control ID of the combo box.</param>
+	/// <param name="names">Display names, parallel to <paramref name="values"/>.</param>
+	/// <param name="values">The choice values.</param>
+	/// <param name="selected">The value to select.</param>
 	private static unsafe void AddComboItems<T>(HWND dialog, int id, string[] names, T[] values, T selected) where T : struct, Enum
 	{
 		var combo = PInvoke.GetDlgItem(dialog, id);
@@ -177,6 +251,14 @@ internal static class OutputConfiguration
 		}
 	}
 
+	/// <summary>
+	/// Window procedure for the configuration dialog; no exception crosses into user32.
+	/// </summary>
+	/// <param name="window">The dialog window.</param>
+	/// <param name="message">The window message.</param>
+	/// <param name="wParam">Message-specific parameter.</param>
+	/// <param name="lParam">Message-specific parameter.</param>
+	/// <returns>The message result.</returns>
 	[UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
 	private static LRESULT ConfigurationWindowProc(HWND window, uint message, WPARAM wParam, LPARAM lParam)
 	{
@@ -195,6 +277,14 @@ internal static class OutputConfiguration
 		}
 	}
 
+	/// <summary>
+	/// Handles dialog messages: OK applies the selections, Cancel and Close discard them.
+	/// </summary>
+	/// <param name="window">The dialog window.</param>
+	/// <param name="message">The window message.</param>
+	/// <param name="wParam">Message-specific parameter.</param>
+	/// <param name="lParam">Message-specific parameter.</param>
+	/// <returns>The message result.</returns>
 	private static LRESULT ConfigurationWindowProcCore(HWND window, uint message, WPARAM wParam, LPARAM lParam)
 	{
 		switch (message)
@@ -246,9 +336,17 @@ internal static class OutputConfiguration
 
 	private static bool IsConfigurationClassRegistered { get; set; }
 
-	// A plain window with child controls and its own modal loop.
-	// DialogBoxIndirectParam with an in-memory template returned -1
-	// and then faulted inside user32, so the template path is avoided.
+	/// <summary>
+	/// Plugin entry point (func_config): shows the modal configuration dialog.
+	/// </summary>
+	/// <remarks>
+	/// A plain window with child controls and its own modal loop.
+	/// DialogBoxIndirectParam with an in-memory template returned -1 and then
+	/// faulted inside user32, so the template path is avoided.
+	/// </remarks>
+	/// <param name="hwnd">The host window, disabled while the dialog is open.</param>
+	/// <param name="dllInstance">This plugin's module instance.</param>
+	/// <returns>True when the dialog was shown.</returns>
 	[UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
 	internal static unsafe bool OpenOutputConfiguration(nint hwnd, nint dllInstance)
 	{
