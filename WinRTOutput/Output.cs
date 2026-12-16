@@ -28,6 +28,9 @@ static partial class Output
 		internal readonly delegate* unmanaged[Stdcall]<bool> IsAborted;
 		internal readonly delegate* unmanaged[Stdcall]<int, int, void> SetEstimatedTimeOfCompletion;
 		internal readonly delegate* unmanaged[Stdcall]<int, int, void> SetBufferCacheSize;
+
+		// OUTPUT_INFO flags: FLAG_VIDEO = 1, FLAG_AUDIO = 2.
+		internal bool HasAudio => (Flags & 2) != 0;
 	}
 
 	[StructLayout(LayoutKind.Sequential, CharSet = CharSet.Auto)]
@@ -130,20 +133,37 @@ static partial class Output
 		inputVideoStreamDescriptor.EncodingProperties.FrameRate.Numerator = (uint)outputInfo.Rate;
 		inputVideoStreamDescriptor.EncodingProperties.FrameRate.Denominator = (uint)outputInfo.Scale;
 
-		Logger?.Info("Configuring audio input...");
-		var inputAudioEncodingProperties = AudioEncodingProperties.CreatePcm((uint)outputInfo.AudioRate, (uint)outputInfo.AudioChannelCount, 16);
-		var inputAudioStreamDescriptor = new AudioStreamDescriptor(inputAudioEncodingProperties);
-
 		var (mediaEncodingProfile, formatName) = CreateProfile(destination);
 		Logger?.Info($"Output format is {formatName}.");
+
+		if (!outputInfo.HasAudio && mediaEncodingProfile.Video is null)
+		{
+			Logger?.Error($"{formatName} is an audio-only format, but the input has no audio data.");
+			return false;
+		}
 
 		Logger?.Info("Preparing media stream...");
 		// Audio-only profiles (M4A, MP3, ...) must not be given a video
 		// stream: the transcoder rejects the combination instead of
-		// dropping the video. Their Video property is null.
-		var mediaStreamSource = mediaEncodingProfile.Video is null
-			? new MediaStreamSource(inputAudioStreamDescriptor)
-			: new MediaStreamSource(inputVideoStreamDescriptor, inputAudioStreamDescriptor);
+		// dropping the video. Their Video property is null. The mirror
+		// case is an input without audio data (FLAG_AUDIO unset): drop
+		// the profile's audio side as well, or the transcoder waits for
+		// audio samples that never come.
+		MediaStreamSource mediaStreamSource;
+		if (mediaEncodingProfile.Video is null)
+		{
+			mediaStreamSource = new MediaStreamSource(CreateAudioStreamDescriptor(outputInfo));
+		}
+		else if (!outputInfo.HasAudio)
+		{
+			Logger?.Info("No audio data; writing video only.");
+			mediaEncodingProfile.Audio = null;
+			mediaStreamSource = new MediaStreamSource(inputVideoStreamDescriptor);
+		}
+		else
+		{
+			mediaStreamSource = new MediaStreamSource(inputVideoStreamDescriptor, CreateAudioStreamDescriptor(outputInfo));
+		}
 
 		var callbacks = new MediaStreamSourceCallbacks(outputInfo, Logger);
 		mediaStreamSource.Starting += callbacks.Starting;
@@ -207,6 +227,13 @@ static partial class Output
 
 		Logger?.Info("Done.");
 		return true;
+	}
+
+	private static AudioStreamDescriptor CreateAudioStreamDescriptor(OutputInfo outputInfo)
+	{
+		Logger?.Info("Configuring audio input...");
+		var inputAudioEncodingProperties = AudioEncodingProperties.CreatePcm((uint)outputInfo.AudioRate, (uint)outputInfo.AudioChannelCount, 16);
+		return new AudioStreamDescriptor(inputAudioEncodingProperties);
 	}
 
 	// VP9 and AV1 have no software encoder in Media Foundation, and
