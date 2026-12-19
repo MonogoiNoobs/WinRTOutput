@@ -8,7 +8,6 @@ using System.Text;
 using Windows.Media.MediaProperties;
 using Windows.Win32;
 using Windows.Win32.Foundation;
-using Windows.Win32.Graphics.Gdi;
 using Windows.Win32.UI.WindowsAndMessaging;
 
 namespace WinRTOutput;
@@ -221,6 +220,9 @@ internal static class OutputConfiguration
 		return true;
 	}
 
+	// Must match IDD_CONFIGURATION in ConfigurationDialog.rc.
+	private const int ConfigurationDialogResourceId = 101;
+
 	private const int VideoQualityComboId = 1001;
 	private const int AudioQualityComboId = 1002;
 	private const int HardwareAccelerationCheckId = 1003;
@@ -254,19 +256,19 @@ internal static class OutputConfiguration
 	}
 
 	/// <summary>
-	/// Window procedure for the configuration dialog; no exception crosses into user32.
+	/// Dialog procedure for the configuration dialog; no exception crosses into user32.
 	/// </summary>
 	/// <param name="window">The dialog window.</param>
 	/// <param name="message">The window message.</param>
 	/// <param name="wParam">Message-specific parameter.</param>
 	/// <param name="lParam">Message-specific parameter.</param>
-	/// <returns>The message result.</returns>
+	/// <returns>Non-zero when the message was handled.</returns>
 	[UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
-	private static LRESULT ConfigurationWindowProc(HWND window, uint message, WPARAM wParam, LPARAM lParam)
+	private static nint ConfigurationDialogProc(HWND window, uint message, WPARAM wParam, LPARAM lParam)
 	{
 		try
 		{
-			return ConfigurationWindowProcCore(window, message, wParam, lParam);
+			return ConfigurationDialogProcCore(window, message, wParam, lParam);
 		}
 	#pragma warning disable CA1031 // Do not catch general exception types
 		catch (Exception ex)
@@ -274,23 +276,31 @@ internal static class OutputConfiguration
 		{
 			// Never let an exception cross into user32.
 			Output.Logger?.Error(ex.ToString());
-			_ = PInvoke.DestroyWindow(window);
-			return default;
+			_ = PInvoke.EndDialog(window, (nint)MESSAGEBOX_RESULT.IDCANCEL);
+			return 1;
 		}
 	}
 
 	/// <summary>
-	/// Handles dialog messages: OK applies the selections, Cancel and Close discard them.
+	/// Handles dialog messages: initialization fills the controls, OK applies the
+	/// selections, Cancel and Close discard them.
 	/// </summary>
 	/// <param name="window">The dialog window.</param>
 	/// <param name="message">The window message.</param>
 	/// <param name="wParam">Message-specific parameter.</param>
 	/// <param name="lParam">Message-specific parameter.</param>
-	/// <returns>The message result.</returns>
-	private static LRESULT ConfigurationWindowProcCore(HWND window, uint message, WPARAM wParam, LPARAM lParam)
+	/// <returns>Non-zero when the message was handled.</returns>
+	private static nint ConfigurationDialogProcCore(HWND window, uint message, WPARAM wParam, LPARAM lParam)
 	{
 		switch (message)
 		{
+			case PInvoke.WM_INITDIALOG:
+				AddComboItems(window, VideoQualityComboId, VideoQualityNames, VideoQualities, VideoQuality);
+				AddComboItems(window, AudioQualityComboId, AudioQualityNames, AudioQualities, AudioQuality);
+				AddComboItems(window, Mp4CodecComboId, Mp4CodecNames, Mp4Codecs, Mp4Codec);
+				AddComboItems(window, M4aCodecComboId, M4aCodecNames, M4aCodecs, M4aCodec);
+				_ = PInvoke.SendMessage(PInvoke.GetDlgItem(window, HardwareAccelerationCheckId), PInvoke.BM_SETCHECK, new WPARAM((nuint)(IsHardwareAccelerationEnabled ? 1 : 0)), default);
+				return 1;
 			case PInvoke.WM_COMMAND:
 				switch ((MESSAGEBOX_RESULT)PInvoke.LOWORD((uint)wParam.Value))
 				{
@@ -320,31 +330,30 @@ internal static class OutputConfiguration
 						{
 							M4aCodec = M4aCodecs[m4aIndex];
 						}
-						_ = PInvoke.DestroyWindow(window);
-						return default;
+
+						_ = PInvoke.EndDialog(window, (nint)MESSAGEBOX_RESULT.IDOK);
+						return 1;
 					case MESSAGEBOX_RESULT.IDCANCEL:
-						_ = PInvoke.DestroyWindow(window);
-						return default;
+						_ = PInvoke.EndDialog(window, (nint)MESSAGEBOX_RESULT.IDCANCEL);
+						return 1;
 					default:
-						return PInvoke.DefWindowProc(window, message, wParam, lParam);
+						return 0;
 				}
 			case PInvoke.WM_CLOSE:
-				_ = PInvoke.DestroyWindow(window);
-				return default;
+				_ = PInvoke.EndDialog(window, (nint)MESSAGEBOX_RESULT.IDCANCEL);
+				return 1;
 			default:
-				return PInvoke.DefWindowProc(window, message, wParam, lParam);
+				return 0;
 		}
 	}
-
-	private static bool IsConfigurationClassRegistered { get; set; }
 
 	/// <summary>
 	/// Plugin entry point (func_config): shows the modal configuration dialog.
 	/// </summary>
 	/// <remarks>
-	/// A plain window with child controls and its own modal loop.
-	/// DialogBoxIndirectParam with an in-memory template returned -1 and then
-	/// faulted inside user32, so the template path is avoided.
+	/// The dialog template is the IDD_CONFIGURATION resource from
+	/// ConfigurationDialog.rc, compiled into this module at build time.
+	/// DialogBoxParam runs its own modal loop and disables the host window.
 	/// </remarks>
 	/// <param name="hwnd">The host window, disabled while the dialog is open.</param>
 	/// <param name="dllInstance">This plugin's module instance.</param>
@@ -354,97 +363,16 @@ internal static class OutputConfiguration
 	{
 		try
 		{
-			var parent = new HWND((void*)hwnd);
-			var instance = new HINSTANCE((void*)dllInstance);
-
-			if (!IsConfigurationClassRegistered)
+			var result = PInvoke.DialogBoxParam(
+				new HINSTANCE((void*)dllInstance),
+				new PCWSTR((char*)ConfigurationDialogResourceId),
+				new HWND((void*)hwnd),
+				&ConfigurationDialogProc,
+				default);
+			if (result is -1 or 0)
 			{
-				fixed (char* className = "WinRTOutputConfiguration")
-				{
-					var windowClass = new WNDCLASSEXW
-					{
-						cbSize = (uint)sizeof(WNDCLASSEXW),
-						lpfnWndProc = &ConfigurationWindowProc,
-						hInstance = instance,
-						hCursor = new HCURSOR(PInvoke.LoadImage(default, PInvoke.IDC_ARROW, GDI_IMAGE_TYPE.IMAGE_CURSOR, 0, 0, IMAGE_FLAGS.LR_SHARED).Value),
-						hbrBackground = PInvoke.GetSysColorBrush(SYS_COLOR_INDEX.COLOR_WINDOW),
-						lpszClassName = className,
-					};
-					if (PInvoke.RegisterClassEx(in windowClass) == 0)
-					{
-						Output.Logger?.Error($"RegisterClassEx failed: {Marshal.GetLastWin32Error()}");
-						return false;
-					}
-				}
-
-				IsConfigurationClassRegistered = true;
-			}
-
-			HWND dialog;
-			fixed (char* className = "WinRTOutputConfiguration")
-			fixed (char* title = "WinRTOutput 設定")
-			{
-				dialog = PInvoke.CreateWindowEx(
-					WINDOW_EX_STYLE.WS_EX_DLGMODALFRAME, className, title,
-					WINDOW_STYLE.WS_POPUP | WINDOW_STYLE.WS_CAPTION | WINDOW_STYLE.WS_SYSMENU | WINDOW_STYLE.WS_VISIBLE,
-					PInvoke.CW_USEDEFAULT, PInvoke.CW_USEDEFAULT, 460, 340, parent, default, instance, null);
-			}
-
-			if (dialog.IsNull)
-			{
-				Output.Logger?.Error($"CreateWindowEx failed: {Marshal.GetLastWin32Error()}");
+				Output.Logger?.Error($"DialogBoxParam failed: {Marshal.GetLastWin32Error()}");
 				return false;
-			}
-
-			var font = PInvoke.GetStockObject(GET_STOCK_OBJECT_FLAGS.DEFAULT_GUI_FONT);
-
-			void Control(string className, string text, WINDOW_STYLE style, int x, int y, int width, int height, int id)
-			{
-				HWND control;
-				fixed (char* classNamePtr = className)
-				fixed (char* textPtr = text)
-				{
-					control = PInvoke.CreateWindowEx(
-						default, classNamePtr, textPtr, style | WINDOW_STYLE.WS_CHILD | WINDOW_STYLE.WS_VISIBLE,
-						x, y, width, height, dialog, new HMENU(unchecked((void*)(nint)id)), instance, null);
-				}
-
-				_ = PInvoke.SendMessage(control, PInvoke.WM_SETFONT, new WPARAM(unchecked((nuint)font.Value)), new LPARAM(1));
-			}
-
-			Control("STATIC", "映像品質", default, 20, 20, 120, 24, -1);
-			Control("COMBOBOX", "", (WINDOW_STYLE)PInvoke.CBS_DROPDOWNLIST | WINDOW_STYLE.WS_VSCROLL | WINDOW_STYLE.WS_TABSTOP, 160, 16, 240, 200, VideoQualityComboId);
-			Control("STATIC", "音声品質", default, 20, 64, 120, 24, -1);
-			Control("COMBOBOX", "", (WINDOW_STYLE)PInvoke.CBS_DROPDOWNLIST | WINDOW_STYLE.WS_VSCROLL | WINDOW_STYLE.WS_TABSTOP, 160, 60, 240, 200, AudioQualityComboId);
-			Control("STATIC", "MP4 形式", default, 20, 108, 120, 24, -1);
-			Control("COMBOBOX", "", (WINDOW_STYLE)PInvoke.CBS_DROPDOWNLIST | WINDOW_STYLE.WS_VSCROLL | WINDOW_STYLE.WS_TABSTOP, 160, 104, 240, 200, Mp4CodecComboId);
-			Control("STATIC", "M4A 形式", default, 20, 152, 120, 24, -1);
-			Control("COMBOBOX", "", (WINDOW_STYLE)PInvoke.CBS_DROPDOWNLIST | WINDOW_STYLE.WS_VSCROLL | WINDOW_STYLE.WS_TABSTOP, 160, 148, 240, 200, M4aCodecComboId);
-			Control("BUTTON", "ハードウェア アクセラレーション", (WINDOW_STYLE)PInvoke.BS_AUTOCHECKBOX | WINDOW_STYLE.WS_TABSTOP, 20, 196, 360, 24, HardwareAccelerationCheckId);
-			Control("BUTTON", "OK", (WINDOW_STYLE)PInvoke.BS_DEFPUSHBUTTON | WINDOW_STYLE.WS_TABSTOP, 180, 256, 100, 28, (int)MESSAGEBOX_RESULT.IDOK);
-			Control("BUTTON", "キャンセル", WINDOW_STYLE.WS_TABSTOP, 300, 256, 100, 28, (int)MESSAGEBOX_RESULT.IDCANCEL);
-
-			AddComboItems(dialog, VideoQualityComboId, VideoQualityNames, VideoQualities, VideoQuality);
-			AddComboItems(dialog, AudioQualityComboId, AudioQualityNames, AudioQualities, AudioQuality);
-			AddComboItems(dialog, Mp4CodecComboId, Mp4CodecNames, Mp4Codecs, Mp4Codec);
-			AddComboItems(dialog, M4aCodecComboId, M4aCodecNames, M4aCodecs, M4aCodec);
-			_ = PInvoke.SendMessage(PInvoke.GetDlgItem(dialog, HardwareAccelerationCheckId), PInvoke.BM_SETCHECK, new WPARAM((nuint)(IsHardwareAccelerationEnabled ? 1 : 0)), default);
-
-			_ = PInvoke.EnableWindow(parent, false);
-			try
-			{
-				while (PInvoke.IsWindow(dialog) && PInvoke.GetMessage(out var message, default, 0, 0))
-				{
-					if (!PInvoke.IsDialogMessage(dialog, in message))
-					{
-						_ = PInvoke.TranslateMessage(in message);
-						_ = PInvoke.DispatchMessage(in message);
-					}
-				}
-			}
-			finally
-			{
-				_ = PInvoke.EnableWindow(parent, true);
 			}
 
 			return true;

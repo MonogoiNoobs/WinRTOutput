@@ -20,4 +20,30 @@
     <PackageReference Include="Microsoft.Windows.CsWin32" Version="0.3.371" PrivateAssets="all" />
   </ItemGroup>
 
+  <!-- The configuration dialog template lives in ConfigurationDialog.rc.
+       The .NET SDK does not compile .rc files, so rc.exe from the Windows SDK
+       produces the .res that Win32Resource embeds into the module.
+       BaseIntermediateOutputPath is used because IntermediateOutputPath
+       is not defined yet where this property is evaluated. -->
+  <PropertyGroup>
+    <Win32Resource>$(BaseIntermediateOutputPath)ConfigurationDialog.res</Win32Resource>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <_RcExeCandidate Include="$(MSBuildProgramFiles32)\Windows Kits\10\bin\*\x64\rc.exe" />
+  </ItemGroup>
+
+  <Target Name="CompileConfigurationDialogResource" BeforeTargets="CoreCompile"
+          Inputs="ConfigurationDialog.rc"
+          Outputs="$(BaseIntermediateOutputPath)ConfigurationDialog.res">
+    <Error Condition="'@(_RcExeCandidate)' == ''"
+           Text="rc.exe not found under $(MSBuildProgramFiles32)\Windows Kits\10\bin. Install the Windows 10 SDK." />
+    <MakeDir Directories="$(BaseIntermediateOutputPath)" />
+    <ItemGroup>
+      <FileWrites Include="$(BaseIntermediateOutputPath)ConfigurationDialog.res" />
+    </ItemGroup>
+    <!-- Batched over every installed SDK version; the last one wins. -->
+    <Exec Command="&quot;%(_RcExeCandidate.FullPath)&quot; /nologo /fo &quot;$(BaseIntermediateOutputPath)ConfigurationDialog.res&quot; &quot;$(MSBuildProjectDirectory)\ConfigurationDialog.rc&quot;" />
+  </Target>
+
 </Project>

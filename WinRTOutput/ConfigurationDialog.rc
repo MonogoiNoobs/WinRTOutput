@@ -1,0 +1,76 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Shion Yorigami
+
+#pragma code_page(65001)
+
+#define IDD_CONFIGURATION               101
+#define IDC_VIDEO_QUALITY               1001
+#define IDC_AUDIO_QUALITY               1002
+#define IDC_HARDWARE_ACCELERATION       1003
+#define IDC_MP4_CODEC                   1004
+#define IDC_M4A_CODEC                   1005
+#define IDC_STATIC                      -1
+#define IDOK                            1
+#define IDCANCEL                        2
+#define VS_VERSION_INFO                 1
+
+#define DS_SETFONT                      0x40L
+#define DS_FIXEDSYS                     0x8L
+#define DS_CENTER                       0x800L
+#define WS_POPUP                        0x80000000L
+#define WS_CAPTION                      0x00C00000L
+#define WS_SYSMENU                      0x00080000L
+#define WS_TABSTOP                      0x00010000L
+#define WS_VSCROLL                      0x00200000L
+#define CBS_DROPDOWNLIST                0x0003L
+#define BS_AUTOCHECKBOX                 0x0003L
+
+LANGUAGE 0x11, 0x01
+
+IDD_CONFIGURATION DIALOG 0, 0, 260, 168
+STYLE DS_SETFONT | DS_FIXEDSYS | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "WinRTOutput 設定"
+FONT 8, "MS Shell Dlg"
+BEGIN
+    LTEXT           "映像品質", IDC_STATIC, 12, 12, 60, 10
+    COMBOBOX        IDC_VIDEO_QUALITY, 78, 10, 170, 60, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "音声品質", IDC_STATIC, 12, 36, 60, 10
+    COMBOBOX        IDC_AUDIO_QUALITY, 78, 34, 170, 60, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "MP4 形式", IDC_STATIC, 12, 60, 60, 10
+    COMBOBOX        IDC_MP4_CODEC, 78, 58, 170, 60, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "M4A 形式", IDC_STATIC, 12, 84, 60, 10
+    COMBOBOX        IDC_M4A_CODEC, 78, 82, 170, 60, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    CONTROL         "ハードウェア アクセラレーション", IDC_HARDWARE_ACCELERATION, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 12, 110, 220, 12
+    DEFPUSHBUTTON   "OK", IDOK, 132, 140, 56, 16
+    PUSHBUTTON      "キャンセル", IDCANCEL, 192, 140, 56, 16
+END
+
+// Win32Resource replaces the version information the C# compiler would
+// otherwise generate, so it is spelled out here.
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION 1,0,0,0
+ PRODUCTVERSION 1,0,0,0
+ FILEFLAGSMASK 0x3fL
+ FILEFLAGS 0x0L
+ FILEOS 0x40004L
+ FILETYPE 0x2L
+ FILESUBTYPE 0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "041104b0"
+        BEGIN
+            VALUE "FileDescription", "WinRTOutput"
+            VALUE "FileVersion", "1.0.0.0"
+            VALUE "InternalName", "WinRTOutput"
+            VALUE "LegalCopyright", "Copyright (c) 2026 Shion Yorigami"
+            VALUE "OriginalFilename", "WinRTOutput.dll"
+            VALUE "ProductName", "WinRTOutput"
+            VALUE "ProductVersion", "1.0.0.0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x411, 1200
+    END
+END
