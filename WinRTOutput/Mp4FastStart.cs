@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Shion Yorigami
 
+using System.Text;
 using System.Buffers.Binary;
 
 namespace WinRTOutput;
@@ -120,7 +121,7 @@ internal static class Mp4FastStart
 			input.Position = offset;
 			input.ReadExactly(header, 0, 8);
 			var size32 = BinaryPrimitives.ReadUInt32BigEndian(header);
-			var type = System.Text.Encoding.ASCII.GetString(header, 4, 4);
+			var type = Encoding.ASCII.GetString(header, 4, 4);
 			long size;
 			if (size32 == 1)
 			{
@@ -237,7 +238,7 @@ internal static class Mp4FastStart
 			}
 
 			var size32 = BinaryPrimitives.ReadUInt32BigEndian(moov.AsSpan(offset));
-			var type = System.Text.Encoding.ASCII.GetString(moov, offset + 4, 4);
+			var type = Encoding.ASCII.GetString(moov, offset + 4, 4);
 			long size;
 			int headerSize;
 			if (size32 == 1)
@@ -310,7 +311,7 @@ internal static class Mp4FastStart
 		}
 
 		var entryCount = BinaryPrimitives.ReadUInt32BigEndian(moov.AsSpan(start + 4));
-		if (8 + (long)entryCount * entrySize > length)
+		if (8 + entryCount * entrySize > length)
 		{
 			throw new InvalidDataException("chunk offset entries extend past their box");
 		}

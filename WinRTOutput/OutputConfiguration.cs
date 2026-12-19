@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Shion Yorigami
 
+using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Text;
 using Windows.Media.MediaProperties;
 using Windows.Win32;
 using Windows.Win32.Foundation;
@@ -136,7 +138,7 @@ internal static class OutputConfiguration
 	/// <returns>The stored value, or null when the key is absent.</returns>
 	private static unsafe string? GetProjectParam(ProjectFile project, string key)
 	{
-		var keyBytes = System.Text.Encoding.UTF8.GetBytes(key + '\0');
+		var keyBytes = Encoding.UTF8.GetBytes(key + '\0');
 		fixed (byte* keyPtr = keyBytes)
 		{
 			var value = project.GetParamString((nint)keyPtr);
@@ -152,8 +154,8 @@ internal static class OutputConfiguration
 	/// <param name="value">The value to store.</param>
 	private static unsafe void SetProjectParam(ProjectFile project, string key, string value)
 	{
-		var keyBytes = System.Text.Encoding.UTF8.GetBytes(key + '\0');
-		var valueBytes = System.Text.Encoding.UTF8.GetBytes(value + '\0');
+		var keyBytes = Encoding.UTF8.GetBytes(key + '\0');
+		var valueBytes = Encoding.UTF8.GetBytes(value + '\0');
 		fixed (byte* keyPtr = keyBytes)
 		fixed (byte* valuePtr = valueBytes)
 		{
@@ -171,11 +173,11 @@ internal static class OutputConfiguration
 	/// <returns>The parsed value, or <paramref name="fallback"/>.</returns>
 	private static T ParseQuality<T>(string? value, T[] values, T fallback) where T : struct, Enum
 	{
-		if (int.TryParse(value, System.Globalization.CultureInfo.InvariantCulture, out var parsed))
+		if (int.TryParse(value, CultureInfo.InvariantCulture, out var parsed))
 		{
 			foreach (var candidate in values)
 			{
-				if (Convert.ToInt32(candidate, System.Globalization.CultureInfo.InvariantCulture) == parsed)
+				if (Convert.ToInt32(candidate, CultureInfo.InvariantCulture) == parsed)
 				{
 					return candidate;
 				}
@@ -211,11 +213,11 @@ internal static class OutputConfiguration
 	internal static bool SaveProjectConfiguration(nint project)
 	{
 		var projectFile = Marshal.PtrToStructure<ProjectFile>(project);
-		SetProjectParam(projectFile, "WinRTOutput: Video quality", ((int)VideoQuality).ToString(System.Globalization.CultureInfo.InvariantCulture));
-		SetProjectParam(projectFile, "WinRTOutput: Audio quality", ((int)AudioQuality).ToString(System.Globalization.CultureInfo.InvariantCulture));
+		SetProjectParam(projectFile, "WinRTOutput: Video quality", ((int)VideoQuality).ToString(CultureInfo.InvariantCulture));
+		SetProjectParam(projectFile, "WinRTOutput: Audio quality", ((int)AudioQuality).ToString(CultureInfo.InvariantCulture));
 		SetProjectParam(projectFile, "WinRTOutput: Hardware acceleration", IsHardwareAccelerationEnabled ? "1" : "0");
-		SetProjectParam(projectFile, "WinRTOutput: MP4 video codec", ((int)Mp4Codec).ToString(System.Globalization.CultureInfo.InvariantCulture));
-		SetProjectParam(projectFile, "WinRTOutput: M4A audio codec", ((int)M4aCodec).ToString(System.Globalization.CultureInfo.InvariantCulture));
+		SetProjectParam(projectFile, "WinRTOutput: MP4 video codec", ((int)Mp4Codec).ToString(CultureInfo.InvariantCulture));
+		SetProjectParam(projectFile, "WinRTOutput: M4A audio codec", ((int)M4aCodec).ToString(CultureInfo.InvariantCulture));
 		return true;
 	}
 
@@ -290,7 +292,7 @@ internal static class OutputConfiguration
 		switch (message)
 		{
 			case PInvoke.WM_COMMAND:
-				switch ((MESSAGEBOX_RESULT)(wParam.Value & 0xFFFF))
+				switch ((MESSAGEBOX_RESULT)PInvoke.LOWORD((uint)wParam.Value))
 				{
 					case MESSAGEBOX_RESULT.IDOK:
 						var videoIndex = (int)PInvoke.SendMessage(PInvoke.GetDlgItem(window, VideoQualityComboId), PInvoke.CB_GETCURSEL, default, default).Value;
